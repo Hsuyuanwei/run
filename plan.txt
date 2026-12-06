@@ -1,0 +1,277 @@
+
+社區路跑人臉辨識即時計時系統（技術架構與實作筆記）
+
+
+一、 系統需求與整體架構
+
+• 應用場景：約 100 多人的社區路跑活動，透過人臉辨識自動記錄起跑與完賽時間。
+• 硬體配置：
+	• 4 支攝影機 ＋ 4 台通道監控電腦（Client / 邊緣辨識節點）：分散影像辨識運算負載，偵測到跑者後立即回傳時間戳記，並於本機 SQLite 留存離線備份。
+	• 1 台中央主機電腦（Server / 監控端）：接收四通道回傳資料、統一判定起跑／完賽邏輯、寫入中央 SQLite 資料庫，並監控各通道連線與 FPS 狀態。
+• 核心技術棧：Python、InsightFace（buffalo_sc 輕量高速模型）、OpenCV、FastAPI、SQLite（WAL 模式）。
+
+二、 賽前部署與環境準備
+
+
+1. 網路與時間同步（關鍵）
+
+• 現場架設無線路由器組成區域網路（LAN）（不需連外網即可運作）。
+• 開賽前務必將 4 台通道電腦的系統時間與「中央主機」進行 NTP 對時，確保四個通道的時間基準一致（誤差控制在 0.1 秒內）。
+
+2. 安裝 Python 套件
+
+• 中央主機電腦：bash
+pip install fastapi uvicorn
+請謹慎使用程式碼。
+• 4 台通道監控電腦（若有 NVIDIA 顯卡可將 onnxruntime 替換為 onnxruntime-gpu）：bash
+pip install insightface onnxruntime opencv-python numpy requests
+請謹慎使用程式碼。
+
+三、 完整程式碼
+
+
+1. 中央主機程式（server.py）
+
+• 啟動指令：uvicorn server:app --host 0.0.0.0 --port 8000
+• 監控介面網址：啟動後於瀏覽器開啟 http://localhost:8000/dashboard
+python
+import sqlite3
+import time
+from datetime import datetime
+from fastapi import FastAPI
+from pydantic import BaseModel
+
+app = FastAPI()
+DB_PATH = "race_system.db"
+MIN_RACE_SECONDS = 120  # 最短完賽秒數防誤觸（請依實際賽程長度調整）
+
+# 1. 初始化 SQLite 資料庫（啟用 WAL 模式支援多通道高併發寫入）
+def init_db():
+    conn = sqlite3.connect(DB_PATH)
+    conn.execute("PRAGMA journal_mode=WAL;")
+    # 建立成績主表
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS race_records (
+            runner_id TEXT PRIMARY KEY,
+            start_time REAL,
+            start_str TEXT,
+            start_channel TEXT,
+            end_time REAL,
+            end_str TEXT,
+            end_channel TEXT,
+            duration_sec REAL,
+            duration_str TEXT
+        )
+    """)
+    # 建立原始流水帳（所有鏡頭辨識紀錄備查）
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS raw_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            runner_id TEXT,
+            channel_id TEXT,
+            event_time REAL,
+            event_str TEXT
+        )
+    """)
+    conn.commit()
+    conn.close()
+
+init_db()
+
+# 記錄 4 台通道電腦最後回報狀態
+channel_status = {}
+
+class DetectionPayload(BaseModel):
+    runner_id: str
+    channel_id: str
+    timestamp: float
+    time_str: str
+
+class HeartbeatPayload(BaseModel):
+    channel_id: str
+    fps: float
+
+# 2. 接收各通道辨識結果並寫入 SQLite
+@app.post("/api/detect")
+def receive_detection(data: DetectionPayload):
+    conn = sqlite3.connect(DB_PATH)
+    cur = conn.cursor()
+
+    # 寫入原始流水帳
+    cur.execute(
+        "INSERT INTO raw_logs (runner_id, channel_id, event_time, event_str) VALUES (?, ?, ?, ?)",
+        (data.runner_id, data.channel_id, data.timestamp, data.time_str)
+    )
+
+    # 查詢該跑者目前狀態
+    cur.execute("SELECT start_time, end_time FROM race_records WHERE runner_id = ?", (data.runner_id,))
+    row = cur.fetchone()
+
+    status = "IGNORED"
+    if row is None:
+        # 第一次通過 -> 記錄起跑
+        cur.execute(
+            "INSERT INTO race_records (runner_id, start_time, start_str, start_channel) VALUES (?, ?, ?, ?)",
+            (data.runner_id, data.timestamp, data.time_str, data.channel_id)
+        )
+        status = "START_RECORDED"
+    elif row[1] is None and (data.timestamp - row[0]) > MIN_RACE_SECONDS:
+        # 已起跑且超過最短時間 -> 記錄完賽
+        duration = data.timestamp - row[0]
+        mins, secs = divmod(duration, 60)
+        dur_str = f"{int(mins):02d}:{secs:05.2f}"
+        cur.execute("""
+            UPDATE race_records 
+            SET end_time = ?, end_str = ?, end_channel = ?, duration_sec = ?, duration_str = ?
+            WHERE runner_id = ?
+        """, (data.timestamp, data.time_str, data.channel_id, duration, dur_str, data.runner_id))
+        status = f"FINISH_RECORDED ({dur_str})"
+
+    conn.commit()
+    conn.close()
+    return {"status": status}
+
+# 3. 接收通道電腦心跳訊號（監控電腦是否離線或卡頓）
+@app.post("/api/heartbeat")
+def receive_heartbeat(data: HeartbeatPayload):
+    channel_status[data.channel_id] = {"last_seen": time.time(), "fps": data.fps}
+    return {"ok": True}
+
+# 4. 主機監控儀表板 API
+@app.get("/dashboard")
+def get_dashboard():
+    now = time.time()
+    channels = {}
+    for ch, info in channel_status.items():
+        online = (now - info["last_seen"]) < 5.0
+        channels[ch] = {"online": online, "fps": round(info["fps"], 1)}
+
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    records = conn.execute("SELECT * FROM race_records ORDER BY duration_sec ASC NULLS LAST").fetchall()
+    conn.close()
+
+    return {
+        "channels_health": channels,
+        "total_started": len(records),
+        "total_finished": sum(1 for r in records if r["end_time"] is not None),
+        "leaderboard": [dict(r) for r in records]
+    }
+請謹慎使用程式碼。
+
+2. 通道監控電腦程式（client.py）
+
+• 部署方式：複製到 4 台通道電腦，分別修改 CHANNEL_ID（CAM_01 ~ CAM_04）與 SERVER_URL（中央主機區網 IP），並放入預先建立的 runners_db.pkl 特徵庫檔案。
+python
+import cv2
+import time
+import pickle
+import sqlite3
+import requests
+import threading
+import numpy as np
+from datetime import datetime
+from insightface.app import FaceAnalysis
+
+# === 每台通道電腦獨立設定 ===
+CHANNEL_ID = "CAM_01"                        # 依序改為 CAM_01, CAM_02, CAM_03, CAM_04
+SERVER_URL = "http://192.168.1.100:8000"     # 中央主機的區域網路 IP
+CAMERA_ID = 0                                # 0 為預設 USB 攝影機，也可改為 "rtsp://..."
+THRESHOLD = 0.45                             # 人臉相似度門檻
+LOCAL_COOLDOWN = 15                          # 同一通道 15 秒內不重複發送同一人
+
+app = FaceAnalysis(name="buffalo_sc", providers=["CPUExecutionProvider"])
+app.prepare(ctx_id=0, det_size=(640, 640))
+
+with open("runners_db.pkl", "rb") as f:
+    runner_db = pickle.load(f)
+
+# 本機備份 SQLite（防網路斷線遺失）
+local_conn = sqlite3.connect(f"backup_{CHANNEL_ID}.db", check_same_thread=False)
+local_conn.execute("CREATE TABLE IF NOT EXISTS local_logs (runner_id TEXT, timestamp REAL, time_str TEXT, synced INTEGER)")
+local_conn.commit()
+db_lock = threading.Lock()
+
+last_sent_time = {}
+current_fps = 0.0
+
+# 定期發送心跳訊號給主機
+def heartbeat_loop():
+    while True:
+        try:
+            requests.post(f"{SERVER_URL}/api/heartbeat", json={"channel_id": CHANNEL_ID, "fps": current_fps}, timeout=2)
+        except Exception:
+            pass
+        time.sleep(2)
+
+threading.Thread(target=heartbeat_loop, daemon=True).start()
+
+# 非同步傳送辨識結果至主機（含本機寫入）
+def report_detection(runner_id, ts, time_str):
+    def _task():
+        synced = 0
+        try:
+            res = requests.post(
+                f"{SERVER_URL}/api/detect",
+                json={"runner_id": runner_id, "channel_id": CHANNEL_ID, "timestamp": ts, "time_str": time_str},
+                timeout=3
+            )
+            if res.status_code == 200:
+                synced = 1
+                print(f"[{CHANNEL_ID}] 回傳成功 -> {runner_id} | {res.json()['status']}")
+        except Exception:
+            print(f"[{CHANNEL_ID}] 網路異常，已存本機備份 -> {runner_id}")
+
+        with db_lock:
+            local_conn.execute("INSERT INTO local_logs VALUES (?, ?, ?, ?)", (runner_id, ts, time_str, synced))
+            local_conn.commit()
+
+    threading.Thread(target=_task, daemon=True).start()
+
+cap = cv2.VideoCapture(CAMERA_ID)
+prev_time = time.time()
+
+while True:
+    ret, frame = cap.read()
+    if not ret:
+        continue
+
+    now_ts = time.time()
+    current_fps = 1.0 / max(now_ts - prev_time, 0.001)
+    prev_time = now_ts
+    now_str = datetime.now().strftime("%H:%M:%S.%f")[:-4]
+
+    faces = app.get(frame)
+    for face in faces:
+        target_emb = face.normed_embedding
+        best_id, highest_sim = None, 0.0
+
+        for runner_id, db_emb in runner_db.items():
+            sim = float(np.dot(target_emb, db_emb))
+            if sim > highest_sim and sim >= THRESHOLD:
+                highest_sim, best_id = sim, runner_id
+
+        x1, y1, x2, y2 = map(int, face.bbox)
+        if best_id:
+            if now_ts - last_sent_time.get(best_id, 0) > LOCAL_COOLDOWN:
+                last_sent_time[best_id] = now_ts
+                report_detection(best_id, now_ts, now_str)
+
+            cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 0), 2)
+            cv2.putText(frame, best_id, (x1, y1 - 10), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
+        else:
+            cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 0, 255), 2)
+
+    cv2.putText(frame, f"{CHANNEL_ID} | FPS: {current_fps:.1f}", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 0), 2)
+    cv2.imshow(f"Monitor - {CHANNEL_ID}", frame)
+    if cv2.waitKey(1) & 0xFF == ord('q'):
+        break
+
+cap.release()
+cv2.destroyAllWindows()
+請謹慎使用程式碼。
+
+四、 現場架設注意事項
+
+• 架設高度與遮陰：攝影機高度建議設在 150～160 公分（與人眼齊平），避免鏡頭逆光直射太陽；若在戶外強光下，建議於計時通道上方搭設帳篷遮陰以維持高辨識率。
+• 人工備援：安排一位工作人員於終點線旁記錄未成功辨識之跑者編號，作為異常狀況的手動補登依據。
