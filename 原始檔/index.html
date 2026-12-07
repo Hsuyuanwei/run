@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Document</title>
+    <style>
+        .card{
+            display: none;
+        }
+    </style>
+</head>
+
+<body>
+    <header>
+        <p>弘明社區路跑</p>
+        <button>通道設定</button>
+        <button>通道監看</button>
+        <button>參賽人員</button>
+        <button>起跑設定</button>
+        <button>成績</button>
+    </header>
+    <main>
+        <div class="card" id="通道設定">
+            <p>後端API端口位置</p>
+            <input type="text">
+            <p>影像通道端口設定</p>
+            <div>
+                <p><input type="checkbox" name="" id="">1. <input type="text"> <input type="checkbox" name=""
+                        id="">rtfs<input type="checkbox" name="" id="">USB攝影機 <button>刪除通道</button></p>
+            </div>
+            <button>新增通道</button>
+        </div>
+        <div class="card" id="通道監看">
+            <div class="videomionter">
+                1. <span>通道位置：</span>
+                載入通道影像中
+                <button>詳細內容</button>
+            </div>
+            <div>
+                <p>通道<span>1</span> 運作狀況</p>
+                <p><span style="background-color: greenyellow;width: 20px;"></span>通道運作中</p>
+                <p>最近一筆影像資訊</p>
+                <div>載入影像中</div>
+                <p>比對結果：<span>載入該選手詳細資料中</span></p>
+                <button>這筆資料有誤</button>
+                <div>
+                    <div>載入該影像中</div>
+                    <p>該影像正確辨認之結果</p>
+                    <input type="text">
+                    <p>請輸入該生學號</p>
+                </div>
+                <p>所有影像資訊</p>
+                <div>
+                    單筆影像資料
+                    <button>這筆資料有誤</button>
+                </div>
+                <button>關閉</button>
+            </div>
+        </div>
+        <div class="card" id="參賽人員">
+            <button>csv匯入</button>
+            <button>csv匯出</button>
+            <table>
+                <tr>
+                    <th><input type="checkbox" name="" id=""></th>
+                    <th>學號</th>
+                    <th>班級</th>
+                    <th>姓名</th>
+                    <th>性別</th>
+                    <th>組別</th>
+                    <th>動作按鈕</th>
+                </tr>
+            </table>
+        </div>
+        <div class="card" id="起跑設定">
+            <p>現在時間：<span></span></p>
+            <p>請選擇起跑組別</p>
+            <select name="" id="">
+                <option value="">請選擇</option>
+            </select>
+            <button>設定起跑</button>
+            <table>
+                <tr>
+                    <th>組別</th>
+                    <th>起跑時間</th>
+                    <th>經過時長</th>
+                </tr>
+            </table>
+        </div>
+        <div class="card" id="成績">
+            <button>匯出csv</button>
+            <p>待審核的成績資料</p>
+            <table>
+                <tr>
+                    <th>學號</th>
+                    <th>班級</th>
+                    <th>姓名</th>
+                    <th>性別</th>
+                    <th>組別</th>
+                    <th>成績</th>
+                    <th>動作按鈕</th>
+                </tr>
+            </table>
+            <p>已審核完畢的成績資料</p>
+            <table>
+                <tr>
+                    <th>學號</th>
+                    <th>班級</th>
+                    <th>姓名</th>
+                    <th>性別</th>
+                    <th>組別</th>
+                    <th>成績</th>
+                    <th>動作按鈕</th>
+                </tr>
+            </table>
+        </div>
+    </main>
+    <footer>
+        <p>歡迎使用</p>
+    </footer>
+</body>
+
+</html>
