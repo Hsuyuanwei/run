@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>弘明社區路跑 - 人臉特徵資料庫建置系統</title>
+    <style>
+        body {
+            border: 1px solid;
+            width: 960px;
+            padding: 15px;
+        }
+        main {
+            padding: 15px;
+            height: 78dvh;
+            width: 910px;
+            border: 1px solid;
+        }
+        .card {
+            display: none;
+            height: 100%;
+            overflow-y: auto;
+        }
+        .card.active {
+            display: block;
+        }
+        table, th, td {
+            border: 1px solid black;
+            border-collapse: collapse;
+            padding: 4px 8px;
+        }
+        .box {
+            border: 1px solid black;
+            padding: 10px;
+            margin-bottom: 12px;
+        }
+        .avatar-img {
+            width: 56px;
+            height: 56px;
+            object-fit: cover;
+            border: 1px solid black;
+        }
+    </style>
+</head>
+
+<body>
+    <header>
+        <p>弘明社區路跑 - 參賽者人臉資料庫建置系統</p>
+        <button onclick="switchTab('單筆建檔')">單筆建檔與拍照綁定</button>
+        <button onclick="switchTab('批次匯入')">批次正面照與名冊匯入</button>
+        <button onclick="switchTab('資料庫總覽')">資料庫總覽與狀態</button>
+    </header>
+
+    <main>
+        <!-- 1. 單筆建檔與拍照綁定 -->
+        <div class="card active" id="單筆建檔">
+            <div class="box">
+                <p><strong>服務端口設定</strong></p>
+                <span>建檔API網址：</span>
+                <input type="text" id="datasetApiUrl" value="http://127.0.0.1:8001">
+                <span>計時主機API網址：</span>
+                <input type="text" id="mainServerApiUrl" value="http://127.0.0.1:8000">
+                <button onclick="saveEndpoints()">儲存網址</button>
+                <button onclick="notifyMainServerReload()">同步通知計時主機重載特徵庫</button>
+            </div>
+
+            <div class="box">
+                <p><strong>1. 參賽者基本資料（輸入既有學號可自動帶出資料並更新照片）</strong></p>
+                <input type="text" id="inputStudentId" placeholder="學號 (必填)" onchange="autoFillRunnerInfo()">
+                <input type="text" id="inputClassName" placeholder="班級">
+                <input type="text" id="inputName" placeholder="姓名">
+                <input type="text" id="inputGender" placeholder="性別">
+                <input type="text" id="inputGroupName" placeholder="組別">
+            </div>
+
+            <div class="box">
+                <p><strong>2. 提供正面照片（擇一方式：上傳照片檔 或 現場攝影機快拍）</strong></p>
+                <div>
+                    <label>方式A - 選擇正面照檔案：</label>
+                    <input type="file" id="singlePhotoFile" accept="image/*" onchange="previewUploadedFile(event)">
+                </div>
+
+                <div style="margin-top: 10px;">
+                    <label>方式B - 現場攝影機快拍：</label>
+                    <button type="button" onclick="startCamera()">開啟攝影機</button>
+                    <button type="button" onclick="capturePhoto()">擷取正面快照</button>
+                    <button type="button" onclick="stopCamera()">關閉攝影機</button>
+                </div>
+
+                <div style="margin-top: 10px; display: flex; gap: 20px; align-items: flex-start;">
+                    <div>
+                        <p>即時攝影機畫面</p>
+                        <video id="cameraVideo" width="320" height="240" autoplay playsinline style="border:1px solid black;"></video>
+                    </div>
+                    <div>
+                        <p>待綁定正面照預覽</p>
+                        <img id="photoPreview" src="" alt="尚未選擇或擷取照片" style="max-width: 240px; max-height: 240px; border:1px solid black; display:block;">
+                        <button type="button" style="margin-top:6px;" onclick="clearPhotoSelection()">清除照片</button>
+                    </div>
+                </div>
+            </div>
+
+            <button onclick="submitSingleBind()">確認建立並綁定人臉特徵</button>
+            <span id="bindStatusText" style="margin-left: 10px;"></span>
+        </div>
+
+        <!-- 2. 批次匯入 -->
+        <div class="card" id="批次匯入">
+            <div class="box">
+                <p><strong>步驟一：匯入參賽者文字名冊 CSV（欄位：學號,班級,姓名,性別,組別）</strong></p>
+                <input type="file" id="csvFileInput" accept=".csv">
+                <button onclick="uploadCsv()">上傳並匯入名冊</button>
+            </div>
+
+            <div class="box">
+                <p><strong>步驟二：批次匯入正面照（檔名請命名為「學號.jpg」或「學號_姓名.jpg」）</strong></p>
+                <p>系統將自動比對檔名中的學號，萃取人臉向量並與名冊資料綁定。</p>
+                <input type="file" id="batchPhotosInput" accept="image/*" multiple>
+                <button onclick="uploadBatchPhotos()">開始批次建立特徵庫</button>
+                <div id="batchResultBox" style="margin-top: 10px;"></div>
+            </div>
+        </div>
+
+        <!-- 3. 資料庫總覽 -->
+        <div class="card" id="資料庫總覽">
+            <div style="margin-bottom: 10px;">
+                <button onclick="loadDatasetList()">重新整理清單</button>
+                <button onclick="exportPklFile()">下載 runners_db.pkl 備份</button>
+                <button onclick="notifyMainServerReload()">通知計時主機重載特徵庫</button>
+                <span style="margin-left: 15px;">
+                    篩選狀態：
+                    <select id="filterSelect" onchange="renderDatasetTable()">
+                        <option value="all">顯示全部人員</option>
+                        <option value="bound">僅顯示已綁定人臉</option>
+                        <option value="unbound">僅顯示尚未綁定人臉</option>
+                    </select>
+                </span>
+                <span id="datasetSummaryText" style="margin-left: 15px;"></span>
+            </div>
+
+            <table>
+                <thead>
+                    <tr>
+                        <th>正面縮圖</th>
+                        <th>綁定狀態</th>
+                        <th>學號</th>
+                        <th>班級</th>
+                        <th>姓名</th>
+                        <th>性別</th>
+                        <th>組別</th>
+                        <th>操作</th>
+                    </tr>
+                </thead>
+                <tbody id="datasetTableBody"></tbody>
+            </table>
+        </div>
+    </main>
+
+    <footer>
+        <p>人臉資料庫建置工具 v1.0 | 資料庫檔案：runners_db.pkl &amp; race_system.db</p>
+    </footer>
+
+    <script>
+        let DATASET_API = localStorage.getItem("race_dataset_api") || "http://127.0.0.1:8001";
+        let MAIN_API = localStorage.getItem("race_api_base") || "http://127.0.0.1:8000";
+        document.getElementById("datasetApiUrl").value = DATASET_API;
+        document.getElementById("mainServerApiUrl").value = MAIN_API;
+
+        let cachedDataset = [];
+        let mediaStream = null;
+        let capturedBase64 = "";
+
+        function saveEndpoints() {
+            DATASET_API = document.getElementById("datasetApiUrl").value.trim().replace(/\/$/, "");
+            MAIN_API = document.getElementById("mainServerApiUrl").value.trim().replace(/\/$/, "");
+            localStorage.setItem("race_dataset_api", DATASET_API);
+            localStorage.setItem("race_api_base", MAIN_API);
+            alert("API 網址設定已儲存");
+            loadDatasetList();
+        }
+
+        function switchTab(tabId) {
+            document.querySelectorAll(".card").forEach(el => el.classList.remove("active"));
+            document.getElementById(tabId).classList.add("active");
+            if (tabId === "資料庫總覽" || tabId === "單筆建檔") {
+                loadDatasetList();
+            }
+        }
+
+        // ==================== 資料載入與自動帶入 ====================
+        async function loadDatasetList() {
+            try {
+                const res = await fetch(`${DATASET_API}/api/dataset/list`);
+                cachedDataset = await res.json();
+                renderDatasetTable();
+            } catch (e) {
+                console.error("無法連線至 dataset.py 服務", e);
+            }
+        }
+
+        function autoFillRunnerInfo() {
+            const sid = document.getElementById("inputStudentId").value.trim();
+            if (!sid) return;
+            const found = cachedDataset.find(item => item.student_id === sid);
+            if (found) {
+                document.getElementById("inputClassName").value = found.class_name || "";
+                document.getElementById("inputName").value = found.name || "";
+                document.getElementById("inputGender").value = found.gender || "";
+                document.getElementById("inputGroupName").value = found.group_name || "";
+                if (found.avatar_base64 && !capturedBase64 && !document.getElementById("singlePhotoFile").files.length) {
+                    document.getElementById("photoPreview").src = found.avatar_base64;
+                }
+            }
+        }
+
+        // ==================== 攝影機與照片預覽 ====================
+        async function startCamera() {
+            try {
+                mediaStream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 } });
+                document.getElementById("cameraVideo").srcObject = mediaStream;
+            } catch (e) {
+                alert("無法開啟攝影機：" + e.message);
+            }
+        }
+
+        function stopCamera() {
+            if (mediaStream) {
+                mediaStream.getTracks().forEach(track => track.stop());
+                mediaStream = null;
+                document.getElementById("cameraVideo").srcObject = null;
+            }
+        }
+
+        function capturePhoto() {
+            const video = document.getElementById("cameraVideo");
+            if (!video.srcObject) {
+                alert("請先開啟攝影機");
+                return;
+            }
+            const canvas = document.createElement("canvas");
+            canvas.width = video.videoWidth || 640;
+            canvas.height = video.videoHeight || 480;
+            const ctx = canvas.getContext("2d");
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+            capturedBase64 = canvas.toDataURL("image/jpeg", 0.92);
+            document.getElementById("singlePhotoFile").value = "";
+            document.getElementById("photoPreview").src = capturedBase64;
+        }
+
+        function previewUploadedFile(event) {
+            const file = event.target.files[0];
+            if (!file) return;
+            capturedBase64 = "";
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                document.getElementById("photoPreview").src = e.target.result;
+            };
+            reader.readAsDataURL(file);
+        }
+
+        function clearPhotoSelection() {
+            capturedBase64 = "";
+            document.getElementById("singlePhotoFile").value = "";
+            document.getElementById("photoPreview").src = "";
+        }
+
+        // ==================== 1. 單筆建檔提交 ====================
+        async function submitSingleBind() {
+            const sid = document.getElementById("inputStudentId").value.trim();
+            if (!sid) {
+                alert("請輸入學號");
+                return;
+            }
+
+            const formData = new FormData();
+            formData.append("student_id", sid);
+            formData.append("class_name", document.getElementById("inputClassName").value.trim());
+            formData.append("name", document.getElementById("inputName").value.trim());
+            formData.append("gender", document.getElementById("inputGender").value.trim());
+            formData.append("group_name", document.getElementById("inputGroupName").value.trim());
+
+            const fileInput = document.getElementById("singlePhotoFile");
+            if (fileInput.files.length > 0) {
+                formData.append("photo", fileInput.files[0]);
+            } else if (capturedBase64) {
+                formData.append("image_base64", capturedBase64);
+            }
+
+            const statusEl = document.getElementById("bindStatusText");
+            statusEl.textContent = "正在萃取人臉特徵並寫入資料庫...";
+
+            try {
+                const res = await fetch(`${DATASET_API}/api/dataset/bind`, {
+                    method: "POST",
+                    body: formData
+                });
+                const data = await res.json();
+                if (data.ok) {
+                    statusEl.textContent = data.message;
+                    clearPhotoSelection();
+                    await loadDatasetList();
+                } else {
+                    statusEl.textContent = "失敗：" + data.error;
+                    alert("建檔失敗：" + data.error);
+                }
+            } catch (e) {
+                statusEl.textContent = "連線錯誤";
+                alert("無法連線至建檔後端：" + e.message);
+            }
+        }
+
+        // ==================== 2. 批次匯入 ====================
+        async function uploadCsv() {
+            const file = document.getElementById("csvFileInput").files[0];
+            if (!file) {
+                alert("請先選擇 CSV 檔案");
+                return;
+            }
+            const formData = new FormData();
+            formData.append("file", file);
+
+            const res = await fetch(`${DATASET_API}/api/dataset/import_csv`, {
+                method: "POST",
+                body: formData
+            });
+            const data = await res.json();
+            if (data.ok) {
+                alert(`名冊匯入完成，共 ${data.imported} 筆`);
+                loadDatasetList();
+            } else {
+                alert("匯入失敗：" + data.error);
+            }
+        }
+
+        async function uploadBatchPhotos() {
+            const files = document.getElementById("batchPhotosInput").files;
+            if (!files.length) {
+                alert("請選擇至少一張正面照");
+                return;
+            }
+
+            const formData = new FormData();
+            for (let i = 0; i < files.length; i++) {
+                formData.append("photos", files[i]);
+            }
+
+            const resultBox = document.getElementById("batchResultBox");
+            resultBox.innerHTML = "<p>正在批次辨識與萃取人臉特徵，請稍候...</p>";
+
+            const res = await fetch(`${DATASET_API}/api/dataset/batch_photos`, {
+                method: "POST",
+                body: formData
+            });
+            const data = await res.json();
+
+            if (data.ok) {
+                let html = `<p>批次處理完成：成功綁定 <strong>${data.success_count}</strong> 筆，失敗 <strong>${data.failed_count}</strong> 筆</p>`;
+                if (data.failed_details && data.failed_details.length > 0) {
+                    html += "<ul>";
+                    data.failed_details.forEach(item => {
+                        html += `<li>${item.file}：${item.reason}</li>`;
+                    });
+                    html += "</ul>";
+                }
+                resultBox.innerHTML = html;
+                loadDatasetList();
+            } else {
+                resultBox.innerHTML = `<p>處理失敗：${data.error}</p>`;
+            }
+        }
+
+        // ==================== 3. 資料庫總覽 ====================
+        function renderDatasetTable() {
+            const filter = document.getElementById("filterSelect").value;
+            const tbody = document.getElementById("datasetTableBody");
+            tbody.innerHTML = "";
+
+            const totalCount = cachedDataset.length;
+            const boundCount = cachedDataset.filter(x => x.has_face).length;
+            document.getElementById("datasetSummaryText").textContent = `總人數：${totalCount} 人 | 已綁定人臉：${boundCount} 人`;
+
+            cachedDataset.forEach(item => {
+                if (filter === "bound" && !item.has_face) return;
+                if (filter === "unbound" && item.has_face) return;
+
+                const tr = document.createElement("tr");
+                const imgHtml = item.avatar_base64
+                    ? `<img src="${item.avatar_base64}" class="avatar-img">`
+                    : `<span>無照片</span>`;
+                const statusHtml = item.has_face ? "<strong>已綁定</strong>" : "未綁定";
+
+                tr.innerHTML = `
+                    <td>${imgHtml}</td>
+                    <td>${statusHtml}</td>
+                    <td>${item.student_id}</td>
+                    <td>${item.class_name}</td>
+                    <td>${item.name}</td>
+                    <td>${item.gender}</td>
+                    <td>${item.group_name}</td>
+                    <td>
+                        <button onclick="jumpToEdit('${item.student_id}')">補拍/更新</button>
+                        ${item.has_face ? `<button onclick="deleteFaceOnly('${item.student_id}')">清除特徵</button>` : ""}
+                        <button onclick="deleteRunnerAll('${item.student_id}')">刪除人員</button>
+                    </td>
+                `;
+                tbody.appendChild(tr);
+            });
+        }
+
+        function jumpToEdit(studentId) {
+            switchTab("單筆建檔");
+            document.getElementById("inputStudentId").value = studentId;
+            autoFillRunnerInfo();
+        }
+
+        async function deleteFaceOnly(studentId) {
+            if (!confirm(`確定僅清除學號 ${studentId} 的人臉特徵（保留文字資料）？`)) return;
+            await fetch(`${DATASET_API}/api/dataset/delete_face`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ student_id: studentId })
+            });
+            loadDatasetList();
+        }
+
+        async function deleteRunnerAll(studentId) {
+            if (!confirm(`確定徹底刪除學號 ${studentId} 的所有資料與人臉特徵？`)) return;
+            await fetch(`${DATASET_API}/api/dataset/delete_runner`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ student_id: studentId })
+            });
+            loadDatasetList();
+        }
+
+        function exportPklFile() {
+            window.location.href = `${DATASET_API}/api/dataset/export_pkl`;
+        }
+
+        async function notifyMainServerReload() {
+            try {
+                const res = await fetch(`${MAIN_API}/api/reload_face_db`, { method: "POST" });
+                const data = await res.json();
+                if (data.ok) {
+                    alert(`計時主機已成功重新載入人臉特徵庫，目前共 ${data.count} 筆特徵`);
+                }
+            } catch (e) {
+                alert("無法連線至計時主機 (server.py)，若主機尚未啟動，下次啟動時會自動載入最新特徵庫。");
+            }
+        }
+
+        loadDatasetList();
+    </script>
+</body>
+
+</html>

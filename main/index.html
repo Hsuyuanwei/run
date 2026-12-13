@@ -6,20 +6,21 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>弘明社區路跑計時管理系統</title>
     <style>
-        body{
+        body {
             border: 1px solid;
-            width: 900px;
+            width: 920px;
             padding: 15px;
         }
-        main{
+        main {
             padding: 15px;
-            height: 70dvh;
-            width: 800px;
+            height: 75dvh;
+            width: 870px;
             border: 1px solid;
         }
         .card {
             display: none;
-            overflow: scroll;
+            height: 100%;
+            overflow-y: auto;
         }
         .card.active {
             display: block;
@@ -29,12 +30,18 @@
             border-collapse: collapse;
             padding: 4px 8px;
         }
+        #zoneCanvas {
+            border: 1px solid black;
+            cursor: crosshair;
+            display: block;
+            margin: 8px 0;
+        }
     </style>
 </head>
 
 <body>
     <header>
-        <p>弘明社區路跑</p>
+        <p>弘明社區路跑（單主機整合版）</p>
         <button onclick="switchTab('通道設定')">通道設定</button>
         <button onclick="switchTab('通道監看')">通道監看</button>
         <button onclick="switchTab('參賽人員')">參賽人員</button>
@@ -49,10 +56,10 @@
             <input type="text" id="apiBaseUrl" value="http://127.0.0.1:8000">
             <button onclick="saveApiUrl()">套用API網址</button>
 
-            <p>影像通道端口設定</p>
+            <p>本機攝影機 / 影像串流通道設定（USB請填編號如 0、1；RTSP請填完整網址）</p>
             <div id="channelListContainer"></div>
             <button onclick="addChannelRow()">新增通道</button>
-            <button onclick="saveChannels()">儲存通道設定</button>
+            <button onclick="saveChannels()">儲存並啟動通道</button>
         </div>
 
         <!-- 2. 通道監看 -->
@@ -63,16 +70,25 @@
                 <p>通道 <span id="detailChannelCode"></span> 運作狀況</p>
                 <p>狀態：<span id="detailChannelStatus"></span></p>
 
-                <p>最近一筆影像資訊</p>
+                <div style="border: 1px solid black; padding: 8px; margin-bottom: 10px;">
+                    <p><strong>終點線範圍設定（請在下方畫面依序點擊4個頂點框出地上終點線）</strong></p>
+                    <canvas id="zoneCanvas" width="480" height="270"></canvas>
+                    <p>已選頂點數：<span id="zonePointCount">0</span> / 4（目前踩線遮擋率：<span id="detailOcclusionRatio">0</span>%）</p>
+                    <button onclick="clearZonePoints()">清除重畫</button>
+                    <button onclick="saveFinishZone()">儲存終點線範圍</button>
+                    <button onclick="recalibrateZone()">重新校正空場基準色</button>
+                </div>
+
+                <p>最近一筆壓線辨識資訊</p>
                 <div>
-                    <img id="detailLatestImg" src="" alt="無影像" style="max-width: 320px;">
+                    <img id="detailLatestImg" src="" alt="無影像" style="max-width: 360px;">
                 </div>
                 <p>比對結果：<span id="detailLatestInfo"></span></p>
                 <button onclick="openCorrectionBox(currentLatestLogId, currentLatestImg)">這筆資料有誤</button>
 
                 <div id="correctionBox" style="display:none; border: 1px solid black; padding: 8px; margin: 8px 0;">
                     <div>
-                        <img id="correctionImg" src="" alt="待更正影像" style="max-width: 320px;">
+                        <img id="correctionImg" src="" alt="待更正影像" style="max-width: 360px;">
                     </div>
                     <p>該影像正確辨認之結果</p>
                     <input type="text" id="correctStudentIdInput" placeholder="請輸入該生學號">
@@ -80,7 +96,7 @@
                     <button onclick="closeCorrectionBox()">取消</button>
                 </div>
 
-                <p>所有影像資訊</p>
+                <p>所有壓線辨識紀錄</p>
                 <div id="allChannelLogsContainer"></div>
 
                 <button onclick="closeChannelDetail()">關閉</button>
@@ -179,7 +195,7 @@
     </main>
 
     <footer>
-        <p>歡迎使用 系統版本v0.1.0</p>
+        <p>歡迎使用 系統版本v1.0</p>
     </footer>
 
     <script>
@@ -192,6 +208,10 @@
         let currentLatestImg = "";
         let targetCorrectionLogId = null;
         let cachedGroups = [];
+
+        // 終點線畫布相關變數
+        let editingZonePoints = []; // 正規化座標 [[x, y], ...]
+        let latestCanvasFrameB64 = "";
 
         function saveApiUrl() {
             API_BASE = document.getElementById("apiBaseUrl").value.trim().replace(/\/$/, "");
@@ -227,18 +247,19 @@
             }
         }
 
-        function appendChannelDom(index, code = "", url = "", type = "rtsp", enabled = 1) {
+        function appendChannelDom(index, code = "", url = "", type = "usb", enabled = 1) {
             const container = document.getElementById("channelListContainer");
             const p = document.createElement("p");
             p.className = "channel-row";
             const defaultCode = code || `CAM_0${index}`;
+            const radioName = `ch_type_${index}_${Math.random().toString(36).slice(2, 7)}`;
             p.innerHTML = `
                 <input type="checkbox" class="ch-enabled" ${enabled ? "checked" : ""}>
                 <span>${index}.</span>
                 <input type="text" class="ch-code" value="${defaultCode}" placeholder="通道代號(如CAM_01)">
-                <input type="text" class="ch-url" value="${url}" placeholder="串流網址或攝影機編號">
-                <label><input type="radio" name="ch_type_${index}_${Date.now()}" value="rtsp" ${type === "rtsp" ? "checked" : ""}>rtsp</label>
-                <label><input type="radio" name="ch_type_${index}_${Date.now()}" value="usb" ${type === "usb" ? "checked" : ""}>USB攝影機</label>
+                <input type="text" class="ch-url" value="${url}" placeholder="USB編號(0)或rtsp網址">
+                <label><input type="radio" name="${radioName}" value="usb" ${type === "usb" ? "checked" : ""}>USB攝影機</label>
+                <label><input type="radio" name="${radioName}" value="rtsp" ${type === "rtsp" ? "checked" : ""}>rtsp</label>
                 <button onclick="this.parentElement.remove()">刪除通道</button>
             `;
             container.appendChild(p);
@@ -268,11 +289,11 @@
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ channels })
             });
-            alert("通道設定已儲存");
+            alert("通道設定已儲存並重新啟動擷取");
             loadChannels();
         }
 
-        // ==================== 2. 通道監看 ====================
+        // ==================== 2. 通道監看與終點線設定 ====================
         async function refreshMonitor() {
             try {
                 const res = await fetch(`${API_BASE}/api/monitor/status`);
@@ -288,14 +309,15 @@
                     div.style.marginBottom = "8px";
 
                     const statusText = ch.online ? `運作中 (FPS: ${ch.fps})` : "離線";
+                    const zoneStatus = (ch.finish_zone && ch.finish_zone.length >= 3) ? "已設定終點線" : "尚未設定終點線";
                     const imgHtml = ch.live_frame
-                        ? `<img src="${ch.live_frame}" style="max-width:240px; display:block;">`
+                        ? `<img src="${ch.live_frame}" style="max-width:260px; display:block;">`
                         : `<p>載入通道影像中</p>`;
 
                     div.innerHTML = `
-                        ${idx + 1}. <span>通道位置：${ch.channel_code} (${ch.source_url}) - ${statusText}</span>
+                        ${idx + 1}. <span>通道位置：${ch.channel_code} (${ch.source_url}) - ${statusText} [${zoneStatus}]</span>
                         ${imgHtml}
-                        <button onclick="openChannelDetail('${ch.channel_code}')">詳細內容</button>
+                        <button onclick="openChannelDetail('${ch.channel_code}')">詳細內容與終點線設定</button>
                     `;
                     grid.appendChild(div);
 
@@ -313,7 +335,15 @@
             document.getElementById("channelDetailPanel").style.display = "block";
             document.getElementById("detailChannelCode").textContent = channelCode;
             closeCorrectionBox();
-            await refreshMonitor();
+
+            const res = await fetch(`${API_BASE}/api/monitor/status`);
+            const channels = await res.json();
+            const target = channels.find(c => c.channel_code === channelCode);
+            if (target) {
+                editingZonePoints = target.finish_zone ? [...target.finish_zone] : [];
+                document.getElementById("zonePointCount").textContent = editingZonePoints.length;
+                updateDetailPanel(target);
+            }
             await loadAllChannelLogs(channelCode);
         }
 
@@ -321,6 +351,12 @@
             document.getElementById("detailChannelStatus").textContent = ch.online
                 ? `通道運作中 (FPS: ${ch.fps})`
                 : "通道離線";
+            document.getElementById("detailOcclusionRatio").textContent = ch.occlusion_ratio || 0;
+
+            if (ch.live_frame) {
+                latestCanvasFrameB64 = ch.live_frame;
+                drawZoneCanvas();
+            }
 
             const latest = ch.latest_detection;
             if (latest) {
@@ -335,8 +371,94 @@
                 currentLatestLogId = null;
                 currentLatestImg = "";
                 document.getElementById("detailLatestImg").src = "";
-                document.getElementById("detailLatestInfo").textContent = "尚無辨識紀錄";
+                document.getElementById("detailLatestInfo").textContent = "尚無壓線辨識紀錄";
             }
+        }
+
+        const zoneCanvas = document.getElementById("zoneCanvas");
+        const zoneCtx = zoneCanvas.getContext("2d");
+
+        zoneCanvas.addEventListener("click", (e) => {
+            if (!currentDetailChannel) return;
+            if (editingZonePoints.length >= 4) {
+                editingZonePoints = [];
+            }
+            const rect = zoneCanvas.getBoundingClientRect();
+            const normX = (e.clientX - rect.left) / zoneCanvas.width;
+            const normY = (e.clientY - rect.top) / zoneCanvas.height;
+            editingZonePoints.push([Number(normX.toFixed(4)), Number(normY.toFixed(4))]);
+            document.getElementById("zonePointCount").textContent = editingZonePoints.length;
+            drawZoneCanvas();
+        });
+
+        function drawZoneCanvas() {
+            const img = new Image();
+            img.onload = () => {
+                zoneCanvas.height = Math.round(zoneCanvas.width * (img.height / img.width));
+                zoneCtx.clearRect(0, 0, zoneCanvas.width, zoneCanvas.height);
+                zoneCtx.drawImage(img, 0, 0, zoneCanvas.width, zoneCanvas.height);
+
+                if (editingZonePoints.length > 0) {
+                    zoneCtx.strokeStyle = "#FF0000";
+                    zoneCtx.lineWidth = 2;
+                    zoneCtx.fillStyle = "rgba(255, 0, 0, 0.25)";
+                    zoneCtx.beginPath();
+
+                    editingZonePoints.forEach((pt, i) => {
+                        const px = pt[0] * zoneCanvas.width;
+                        const py = pt[1] * zoneCanvas.height;
+                        if (i === 0) zoneCtx.moveTo(px, py);
+                        else zoneCtx.lineTo(px, py);
+                    });
+
+                    if (editingZonePoints.length >= 3) {
+                        zoneCtx.closePath();
+                        zoneCtx.fill();
+                    }
+                    zoneCtx.stroke();
+
+                    editingZonePoints.forEach((pt, i) => {
+                        const px = pt[0] * zoneCanvas.width;
+                        const py = pt[1] * zoneCanvas.height;
+                        zoneCtx.fillStyle = "#FFFF00";
+                        zoneCtx.fillRect(px - 4, py - 4, 8, 8);
+                        zoneCtx.fillStyle = "#000000";
+                        zoneCtx.fillText(String(i + 1), px + 6, py - 4);
+                    });
+                }
+            };
+            if (latestCanvasFrameB64) {
+                img.src = latestCanvasFrameB64;
+            }
+        }
+
+        function clearZonePoints() {
+            editingZonePoints = [];
+            document.getElementById("zonePointCount").textContent = "0";
+            drawZoneCanvas();
+        }
+
+        async function saveFinishZone() {
+            if (!currentDetailChannel) return;
+            if (editingZonePoints.length < 3) {
+                alert("請至少點擊 3 個頂點（建議 4 個頂點）框出終點線區域");
+                return;
+            }
+            await fetch(`${API_BASE}/api/channels/${currentDetailChannel}/zone`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ finish_zone: editingZonePoints })
+            });
+            alert("終點線範圍已儲存，並已自動取樣目前畫面作為空場基準顏色");
+            refreshMonitor();
+        }
+
+        async function recalibrateZone() {
+            if (!currentDetailChannel) return;
+            await fetch(`${API_BASE}/api/channels/${currentDetailChannel}/recalibrate`, {
+                method: "POST"
+            });
+            alert("已重新取樣目前終點線空場顏色作為基準");
         }
 
         async function loadAllChannelLogs(channelCode) {
@@ -609,7 +731,6 @@
             window.location.href = `${API_BASE}/api/results/export_csv`;
         }
 
-        // 定時更新時鐘、起跑經過時長與監看畫面
         setInterval(() => {
             const now = new Date();
             document.getElementById("currentClock").textContent = now.toLocaleTimeString("zh-TW", { hour12: false });
@@ -624,9 +745,8 @@
             } else if (activeTab === "成績") {
                 loadResults();
             }
-        }, 2000);
+        }, 1500);
 
-        // 初始化載入
         loadChannels();
     </script>
 </body>
