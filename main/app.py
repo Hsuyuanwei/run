@@ -550,10 +550,12 @@ def set_group_start():
 def get_results():
     conn = get_db()
     rows = conn.execute("""
-        SELECT res.student_id, res.finish_time, res.finish_str, res.duration_sec, res.duration_str, res.status,
-               r.class_name, r.name, r.gender, r.group_name
+        SELECT res.student_id, res.finish_time, res.finish_str, res.duration_sec, res.duration_str, res.status, res.log_id,
+               r.class_name, r.name, r.gender, r.group_name,
+               d.image_base64, d.channel_code
         FROM race_results res
         JOIN runners r ON res.student_id = r.student_id
+        LEFT JOIN detection_logs d ON res.log_id = d.id
         ORDER BY res.duration_sec ASC
     """).fetchall()
     conn.close()
@@ -575,6 +577,28 @@ def reject_result():
     conn.execute("DELETE FROM race_results WHERE student_id = ?", (student_id,))
     conn.commit()
     conn.close()
+    return jsonify({"ok": True})
+
+@app.route("/api/results/batch_approve", methods=["POST"])
+def batch_approve_results():
+    ids = request.json.get("student_ids", [])
+    if ids:
+        conn = get_db()
+        placeholders = ",".join("?" for _ in ids)
+        conn.execute(f"UPDATE race_results SET status = 'approved' WHERE student_id IN ({placeholders})", ids)
+        conn.commit()
+        conn.close()
+    return jsonify({"ok": True})
+
+@app.route("/api/results/batch_reject", methods=["POST"])
+def batch_reject_results():
+    ids = request.json.get("student_ids", [])
+    if ids:
+        conn = get_db()
+        placeholders = ",".join("?" for _ in ids)
+        conn.execute(f"DELETE FROM race_results WHERE student_id IN ({placeholders})", ids)
+        conn.commit()
+        conn.close()
     return jsonify({"ok": True})
 
 @app.route("/api/results/export_csv", methods=["GET"])

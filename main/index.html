@@ -36,17 +36,48 @@
             display: block;
             margin: 8px 0;
         }
+        .finish-thumb {
+            width: 96px;
+            height: 54px;
+            object-fit: cover;
+            border: 1px solid black;
+            cursor: pointer;
+            display: block;
+        }
+        #photoModal {
+            display: none;
+            position: fixed;
+            inset: 0;
+            background: rgba(0, 0, 0, 0.75);
+            z-index: 9999;
+            align-items: center;
+            justify-content: center;
+        }
+        #photoModalBox {
+            background: white;
+            border: 2px solid black;
+            padding: 15px;
+            max-width: 720px;
+        }
+        .batch-toolbar {
+            margin: 8px 0;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
     </style>
 </head>
 
 <body>
     <header>
-        <p>弘明社區路跑（單主機整合版）</p>
+        <p>弘明社區路跑 - 主控台</p>
         <button onclick="switchTab('通道設定')">通道設定</button>
         <button onclick="switchTab('通道監看')">通道監看</button>
         <button onclick="switchTab('參賽人員')">參賽人員</button>
         <button onclick="switchTab('起跑設定')">起跑設定</button>
         <button onclick="switchTab('成績')">成績</button>
+        <button onclick="location.href='dataset.html'">參賽者人臉資料庫建置</button>
+        <button onclick="location.href='view.html'">成績看板</button>
     </header>
 
     <main>
@@ -160,10 +191,17 @@
         <div class="card" id="成績">
             <button onclick="exportResultsCsv()">匯出csv</button>
 
-            <p>待審核的成績資料</p>
+            <p><strong>待審核的成績資料</strong></p>
+            <div class="batch-toolbar">
+                <button onclick="batchApproveResults()">批量通過審核</button>
+                <button onclick="batchRejectResults('pending')">批量作廢刪除</button>
+                <span id="pendingSelectedCount">已勾選：0 筆</span>
+            </div>
             <table>
                 <thead>
                     <tr>
+                        <th><input type="checkbox" id="selectAllPending" onclick="toggleAllResults('pending', this)"></th>
+                        <th>衝線照片</th>
                         <th>學號</th>
                         <th>班級</th>
                         <th>姓名</th>
@@ -176,10 +214,16 @@
                 <tbody id="pendingResultsBody"></tbody>
             </table>
 
-            <p>已審核完畢的成績資料</p>
+            <p style="margin-top: 16px;"><strong>已審核完畢的成績資料</strong></p>
+            <div class="batch-toolbar">
+                <button onclick="batchRejectResults('approved')">批量移除</button>
+                <span id="approvedSelectedCount">已勾選：0 筆</span>
+            </div>
             <table>
                 <thead>
                     <tr>
+                        <th><input type="checkbox" id="selectAllApproved" onclick="toggleAllResults('approved', this)"></th>
+                        <th>衝線照片</th>
                         <th>學號</th>
                         <th>班級</th>
                         <th>姓名</th>
@@ -193,6 +237,17 @@
             </table>
         </div>
     </main>
+
+    <!-- 衝線照片放大檢視視窗 -->
+    <div id="photoModal" onclick="closePhotoModal()">
+        <div id="photoModalBox" onclick="event.stopPropagation()">
+            <p id="photoModalTitle" style="margin-top:0; font-weight:bold;"></p>
+            <img id="photoModalImg" src="" alt="衝線照片" style="max-width: 680px; display:block; border:1px solid black;">
+            <div style="margin-top: 10px; text-align: right;">
+                <button onclick="closePhotoModal()">關閉預覽</button>
+            </div>
+        </div>
+    </div>
 
     <footer>
         <p>歡迎使用 系統版本v1.0</p>
@@ -208,9 +263,14 @@
         let currentLatestImg = "";
         let targetCorrectionLogId = null;
         let cachedGroups = [];
+        let cachedResultsMap = {};
+
+        // 成績多選狀態記錄（避免定時刷新洗掉勾選）
+        let selectedPendingIds = new Set();
+        let selectedApprovedIds = new Set();
 
         // 終點線畫布相關變數
-        let editingZonePoints = []; // 正規化座標 [[x, y], ...]
+        let editingZonePoints = [];
         let latestCanvasFrameB64 = "";
 
         function saveApiUrl() {
@@ -666,7 +726,66 @@
             });
         }
 
-        // ==================== 5. 成績管理 ====================
+        // ==================== 5. 成績管理與批量操作 ====================
+        function openFinishPhotoModal(studentId) {
+            const item = cachedResultsMap[studentId];
+            if (!item || !item.image_base64) return;
+            const chInfo = item.channel_code ? ` | 通道：${item.channel_code}` : "";
+            const timeInfo = item.finish_str ? ` | 壓線時間：${item.finish_str}` : "";
+            document.getElementById("photoModalTitle").textContent =
+                `${item.student_id} ${item.class_name} ${item.name}（成績：${item.duration_str}${chInfo}${timeInfo}）`;
+            document.getElementById("photoModalImg").src = item.image_base64;
+            document.getElementById("photoModal").style.display = "flex";
+        }
+
+        function closePhotoModal() {
+            document.getElementById("photoModal").style.display = "none";
+            document.getElementById("photoModalImg").src = "";
+        }
+
+        function toggleSingleResult(type, studentId, isChecked) {
+            const targetSet = type === "pending" ? selectedPendingIds : selectedApprovedIds;
+            if (isChecked) {
+                targetSet.add(studentId);
+            } else {
+                targetSet.delete(studentId);
+            }
+            syncResultSelectionUI(type);
+        }
+
+        function toggleAllResults(type, sourceCheckbox) {
+            const selector = type === "pending" ? ".pending-result-cb" : ".approved-result-cb";
+            const targetSet = type === "pending" ? selectedPendingIds : selectedApprovedIds;
+            document.querySelectorAll(selector).forEach(cb => {
+                cb.checked = sourceCheckbox.checked;
+                if (sourceCheckbox.checked) {
+                    targetSet.add(cb.value);
+                } else {
+                    targetSet.delete(cb.value);
+                }
+            });
+            syncResultSelectionUI(type);
+        }
+
+        function syncResultSelectionUI(type) {
+            const selector = type === "pending" ? ".pending-result-cb" : ".approved-result-cb";
+            const selectAllEl = document.getElementById(type === "pending" ? "selectAllPending" : "selectAllApproved");
+            const countEl = document.getElementById(type === "pending" ? "pendingSelectedCount" : "approvedSelectedCount");
+            const targetSet = type === "pending" ? selectedPendingIds : selectedApprovedIds;
+
+            const checkboxes = Array.from(document.querySelectorAll(selector));
+            countEl.textContent = `已勾選：${targetSet.size} 筆`;
+
+            if (checkboxes.length === 0) {
+                selectAllEl.checked = false;
+                selectAllEl.indeterminate = false;
+            } else {
+                const checkedCount = checkboxes.filter(cb => cb.checked).length;
+                selectAllEl.checked = checkedCount === checkboxes.length;
+                selectAllEl.indeterminate = checkedCount > 0 && checkedCount < checkboxes.length;
+            }
+        }
+
         async function loadResults() {
             const res = await fetch(`${API_BASE}/api/results`);
             const results = await res.json();
@@ -675,11 +794,24 @@
             const approvedBody = document.getElementById("approvedResultsBody");
             pendingBody.innerHTML = "";
             approvedBody.innerHTML = "";
+            cachedResultsMap = {};
+
+            const validPendingIds = new Set();
+            const validApprovedIds = new Set();
 
             results.forEach(r => {
+                cachedResultsMap[r.student_id] = r;
+                const photoHtml = r.image_base64
+                    ? `<img src="${r.image_base64}" class="finish-thumb" title="點擊放大檢視" onclick="openFinishPhotoModal('${r.student_id}')">`
+                    : `<span>無照片</span>`;
+
                 const tr = document.createElement("tr");
                 if (r.status === "pending") {
+                    validPendingIds.add(r.student_id);
+                    const isChecked = selectedPendingIds.has(r.student_id) ? "checked" : "";
                     tr.innerHTML = `
+                        <td><input type="checkbox" class="pending-result-cb" value="${r.student_id}" ${isChecked} onchange="toggleSingleResult('pending', '${r.student_id}', this.checked)"></td>
+                        <td>${photoHtml}</td>
                         <td>${r.student_id}</td>
                         <td>${r.class_name}</td>
                         <td>${r.name}</td>
@@ -693,7 +825,11 @@
                     `;
                     pendingBody.appendChild(tr);
                 } else {
+                    validApprovedIds.add(r.student_id);
+                    const isChecked = selectedApprovedIds.has(r.student_id) ? "checked" : "";
                     tr.innerHTML = `
+                        <td><input type="checkbox" class="approved-result-cb" value="${r.student_id}" ${isChecked} onchange="toggleSingleResult('approved', '${r.student_id}', this.checked)"></td>
+                        <td>${photoHtml}</td>
                         <td>${r.student_id}</td>
                         <td>${r.class_name}</td>
                         <td>${r.name}</td>
@@ -707,6 +843,17 @@
                     approvedBody.appendChild(tr);
                 }
             });
+
+            // 清除已不存在於列表中的舊勾選紀錄
+            selectedPendingIds.forEach(id => {
+                if (!validPendingIds.has(id)) selectedPendingIds.delete(id);
+            });
+            selectedApprovedIds.forEach(id => {
+                if (!validApprovedIds.has(id)) selectedApprovedIds.delete(id);
+            });
+
+            syncResultSelectionUI("pending");
+            syncResultSelectionUI("approved");
         }
 
         async function approveResult(studentId) {
@@ -715,6 +862,7 @@
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ student_id: studentId })
             });
+            selectedPendingIds.delete(studentId);
             loadResults();
         }
 
@@ -724,6 +872,44 @@
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ student_id: studentId })
             });
+            selectedPendingIds.delete(studentId);
+            selectedApprovedIds.delete(studentId);
+            loadResults();
+        }
+
+        async function batchApproveResults() {
+            const ids = Array.from(selectedPendingIds);
+            if (ids.length === 0) {
+                alert("請先勾選要通過審核的成績資料");
+                return;
+            }
+            if (!confirm(`確定要將勾選的 ${ids.length} 筆成績全部通過審核？`)) return;
+
+            await fetch(`${API_BASE}/api/results/batch_approve`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ student_ids: ids })
+            });
+            selectedPendingIds.clear();
+            loadResults();
+        }
+
+        async function batchRejectResults(type) {
+            const targetSet = type === "pending" ? selectedPendingIds : selectedApprovedIds;
+            const ids = Array.from(targetSet);
+            const actionName = type === "pending" ? "作廢刪除" : "移除";
+            if (ids.length === 0) {
+                alert(`請先勾選要${actionName}的成績資料`);
+                return;
+            }
+            if (!confirm(`確定要將勾選的 ${ids.length} 筆成績全部${actionName}？`)) return;
+
+            await fetch(`${API_BASE}/api/results/batch_reject`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ student_ids: ids })
+            });
+            targetSet.clear();
             loadResults();
         }
 
