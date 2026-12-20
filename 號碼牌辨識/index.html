@@ -1,0 +1,930 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>弘明社區路跑計時管理系統（號碼牌辨識版）</title>
+    <style>
+        body {
+            border: 1px solid;
+            width: 920px;
+            padding: 15px;
+        }
+        main {
+            padding: 15px;
+            height: 75dvh;
+            width: 870px;
+            border: 1px solid;
+        }
+        .card {
+            display: none;
+            height: 100%;
+            overflow-y: auto;
+        }
+        .card.active {
+            display: block;
+        }
+        table, th, td {
+            border: 1px solid black;
+            border-collapse: collapse;
+            padding: 4px 8px;
+        }
+        #zoneCanvas {
+            border: 1px solid black;
+            cursor: crosshair;
+            display: block;
+            margin: 8px 0;
+        }
+        .finish-thumb {
+            width: 96px;
+            height: 54px;
+            object-fit: cover;
+            border: 1px solid black;
+            cursor: pointer;
+            display: block;
+        }
+        #photoModal {
+            display: none;
+            position: fixed;
+            inset: 0;
+            background: rgba(0, 0, 0, 0.75);
+            z-index: 9999;
+            align-items: center;
+            justify-content: center;
+        }
+        #photoModalBox {
+            background: white;
+            border: 2px solid black;
+            padding: 15px;
+            max-width: 720px;
+        }
+        .batch-toolbar {
+            margin: 8px 0;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+    </style>
+</head>
+
+<body>
+    <header>
+        <p>弘明社區路跑 - 主控台（YOLO + RapidOCR 號碼牌辨識版）</p>
+        <button onclick="switchTab('通道設定')">通道設定</button>
+        <button onclick="switchTab('通道監看')">通道監看</button>
+        <button onclick="switchTab('參賽人員')">參賽人員</button>
+        <button onclick="switchTab('起跑設定')">起跑設定</button>
+        <button onclick="switchTab('成績')">成績</button>
+        <button onclick="location.href='view.html'">成績看板</button>
+    </header>
+
+    <main>
+        <!-- 1. 通道設定 -->
+        <div class="card active" id="通道設定">
+            <p>後端API端口位置</p>
+            <input type="text" id="apiBaseUrl" value="http://127.0.0.1:8000">
+            <button onclick="saveApiUrl()">套用API網址</button>
+
+            <p>本機攝影機 / 影像串流通道設定（USB請填編號如 0、1；RTSP請填完整網址）</p>
+            <div id="channelListContainer"></div>
+            <button onclick="addChannelRow()">新增通道</button>
+            <button onclick="saveChannels()">儲存並啟動通道</button>
+        </div>
+
+        <!-- 2. 通道監看 -->
+        <div class="card" id="通道監看">
+            <div id="monitorGrid"></div>
+
+            <div id="channelDetailPanel" style="display:none; border-top: 2px solid black; margin-top: 15px; padding-top: 10px;">
+                <p>通道 <span id="detailChannelCode"></span> 運作狀況</p>
+                <p>狀態：<span id="detailChannelStatus"></span></p>
+
+                <div style="border: 1px solid black; padding: 8px; margin-bottom: 10px;">
+                    <p><strong>終點線範圍設定（請在下方畫面依序點擊4個頂點框出地上終點線）</strong></p>
+                    <canvas id="zoneCanvas" width="480" height="270"></canvas>
+                    <p>已選頂點數：<span id="zonePointCount">0</span> / 4（目前踩線遮擋率：<span id="detailOcclusionRatio">0</span>%）</p>
+                    <button onclick="clearZonePoints()">清除重畫</button>
+                    <button onclick="saveFinishZone()">儲存終點線範圍</button>
+                    <button onclick="recalibrateZone()">重新校正空場基準色</button>
+                </div>
+
+                <p>最近一筆壓線辨識資訊</p>
+                <div>
+                    <img id="detailLatestImg" src="" alt="無影像" style="max-width: 360px;">
+                </div>
+                <p>比對結果：<span id="detailLatestInfo"></span></p>
+                <button onclick="openCorrectionBox(currentLatestLogId, currentLatestImg)">這筆資料有誤</button>
+
+                <div id="correctionBox" style="display:none; border: 1px solid black; padding: 8px; margin: 8px 0;">
+                    <div>
+                        <img id="correctionImg" src="" alt="待更正影像" style="max-width: 360px;">
+                    </div>
+                    <p>該影像正確辨認之號碼牌</p>
+                    <input type="text" id="correctBibInput" placeholder="請輸入正確號碼牌">
+                    <button onclick="submitCorrection()">確認更正</button>
+                    <button onclick="closeCorrectionBox()">取消</button>
+                </div>
+
+                <p>所有壓線辨識紀錄</p>
+                <div id="allChannelLogsContainer"></div>
+
+                <button onclick="closeChannelDetail()">關閉</button>
+            </div>
+        </div>
+
+        <!-- 3. 參賽人員 -->
+        <div class="card" id="參賽人員">
+            <input type="file" id="csvFileInput" accept=".csv" style="display:none" onchange="handleCsvUpload(event)">
+            <button onclick="document.getElementById('csvFileInput').click()">csv匯入（欄位：號碼牌,班級,姓名,性別,組別）</button>
+            <button onclick="exportRunnersCsv()">csv匯出</button>
+            <button onclick="deleteSelectedRunners()">刪除勾選人員</button>
+
+            <div style="margin: 10px 0;">
+                <input type="text" id="newBibNumber" placeholder="號碼牌">
+                <input type="text" id="newClassName" placeholder="班級">
+                <input type="text" id="newName" placeholder="姓名">
+                <input type="text" id="newGender" placeholder="性別">
+                <input type="text" id="newGroupName" placeholder="組別">
+                <button onclick="addRunner()">新增或更新人員</button>
+            </div>
+
+            <table>
+                <thead>
+                    <tr>
+                        <th><input type="checkbox" id="selectAllRunners" onclick="toggleAllRunners(this)"></th>
+                        <th>號碼牌</th>
+                        <th>班級</th>
+                        <th>姓名</th>
+                        <th>性別</th>
+                        <th>組別</th>
+                        <th>動作按鈕</th>
+                    </tr>
+                </thead>
+                <tbody id="runnersTableBody"></tbody>
+            </table>
+        </div>
+
+        <!-- 4. 起跑設定 -->
+        <div class="card" id="起跑設定">
+            <p>現在時間：<span id="currentClock"></span></p>
+            <p>請選擇起跑組別</p>
+            <select id="groupSelect">
+                <option value="">請選擇</option>
+            </select>
+            <button onclick="triggerGroupStart()">設定起跑</button>
+
+            <table style="margin-top: 10px;">
+                <thead>
+                    <tr>
+                        <th>組別</th>
+                        <th>起跑時間</th>
+                        <th>經過時長</th>
+                    </tr>
+                </thead>
+                <tbody id="groupStartsTableBody"></tbody>
+            </table>
+        </div>
+
+        <!-- 5. 成績 -->
+        <div class="card" id="成績">
+            <button onclick="exportResultsCsv()">匯出csv</button>
+
+            <p><strong>待審核的成績資料</strong></p>
+            <div class="batch-toolbar">
+                <button onclick="batchApproveResults()">批量通過審核</button>
+                <button onclick="batchRejectResults('pending')">批量作廢刪除</button>
+                <span id="pendingSelectedCount">已勾選：0 筆</span>
+            </div>
+            <table>
+                <thead>
+                    <tr>
+                        <th><input type="checkbox" id="selectAllPending" onclick="toggleAllResults('pending', this)"></th>
+                        <th>衝線照片</th>
+                        <th>號碼牌</th>
+                        <th>班級</th>
+                        <th>姓名</th>
+                        <th>性別</th>
+                        <th>組別</th>
+                        <th>成績</th>
+                        <th>動作按鈕</th>
+                    </tr>
+                </thead>
+                <tbody id="pendingResultsBody"></tbody>
+            </table>
+
+            <p style="margin-top: 16px;"><strong>已審核完畢的成績資料</strong></p>
+            <div class="batch-toolbar">
+                <button onclick="batchRejectResults('approved')">批量移除</button>
+                <span id="approvedSelectedCount">已勾選：0 筆</span>
+            </div>
+            <table>
+                <thead>
+                    <tr>
+                        <th><input type="checkbox" id="selectAllApproved" onclick="toggleAllResults('approved', this)"></th>
+                        <th>衝線照片</th>
+                        <th>號碼牌</th>
+                        <th>班級</th>
+                        <th>姓名</th>
+                        <th>性別</th>
+                        <th>組別</th>
+                        <th>成績</th>
+                        <th>動作按鈕</th>
+                    </tr>
+                </thead>
+                <tbody id="approvedResultsBody"></tbody>
+            </table>
+        </div>
+    </main>
+
+    <!-- 衝線照片放大檢視視窗 -->
+    <div id="photoModal" onclick="closePhotoModal()">
+        <div id="photoModalBox" onclick="event.stopPropagation()">
+            <p id="photoModalTitle" style="margin-top:0; font-weight:bold;"></p>
+            <img id="photoModalImg" src="" alt="衝線照片" style="max-width: 680px; display:block; border:1px solid black;">
+            <div style="margin-top: 10px; text-align: right;">
+                <button onclick="closePhotoModal()">關閉預覽</button>
+            </div>
+        </div>
+    </div>
+
+    <footer>
+        <p>歡迎使用 號碼牌辨識計時系統 v2.0（YOLO + RapidOCR）</p>
+    </footer>
+
+    <script>
+        let API_BASE = localStorage.getItem("race_api_base") || "http://127.0.0.1:8000";
+        document.getElementById("apiBaseUrl").value = API_BASE;
+
+        let activeTab = "通道設定";
+        let currentDetailChannel = null;
+        let currentLatestLogId = null;
+        let currentLatestImg = "";
+        let targetCorrectionLogId = null;
+        let cachedGroups = [];
+        let cachedResultsMap = {};
+
+        let selectedPendingIds = new Set();
+        let selectedApprovedIds = new Set();
+
+        let editingZonePoints = [];
+        let latestCanvasFrameB64 = "";
+
+        function saveApiUrl() {
+            API_BASE = document.getElementById("apiBaseUrl").value.trim().replace(/\/$/, "");
+            localStorage.setItem("race_api_base", API_BASE);
+            alert("已更新API網址：" + API_BASE);
+            loadChannels();
+        }
+
+        function switchTab(tabId) {
+            activeTab = tabId;
+            document.querySelectorAll(".card").forEach(el => el.classList.remove("active"));
+            document.getElementById(tabId).classList.add("active");
+
+            if (tabId === "通道設定") loadChannels();
+            if (tabId === "通道監看") refreshMonitor();
+            if (tabId === "參賽人員") loadRunners();
+            if (tabId === "起跑設定") loadGroups();
+            if (tabId === "成績") loadResults();
+        }
+
+        // ==================== 1. 通道設定 ====================
+        async function loadChannels() {
+            try {
+                const res = await fetch(`${API_BASE}/api/channels`);
+                const data = await res.json();
+                const container = document.getElementById("channelListContainer");
+                container.innerHTML = "";
+                data.forEach((ch, idx) => {
+                    appendChannelDom(idx + 1, ch.channel_code, ch.source_url, ch.source_type, ch.enabled);
+                });
+            } catch (e) {
+                console.error("無法載入通道設定", e);
+            }
+        }
+
+        function appendChannelDom(index, code = "", url = "", type = "usb", enabled = 1) {
+            const container = document.getElementById("channelListContainer");
+            const p = document.createElement("p");
+            p.className = "channel-row";
+            const defaultCode = code || `CAM_0${index}`;
+            const radioName = `ch_type_${index}_${Math.random().toString(36).slice(2, 7)}`;
+            p.innerHTML = `
+                <input type="checkbox" class="ch-enabled" ${enabled ? "checked" : ""}>
+                <span>${index}.</span>
+                <input type="text" class="ch-code" value="${defaultCode}" placeholder="通道代號(如CAM_01)">
+                <input type="text" class="ch-url" value="${url}" placeholder="USB編號(0)或rtsp網址">
+                <label><input type="radio" name="${radioName}" value="usb" ${type === "usb" ? "checked" : ""}>USB攝影機</label>
+                <label><input type="radio" name="${radioName}" value="rtsp" ${type === "rtsp" ? "checked" : ""}>rtsp</label>
+                <button onclick="this.parentElement.remove()">刪除通道</button>
+            `;
+            container.appendChild(p);
+        }
+
+        function addChannelRow() {
+            const count = document.querySelectorAll(".channel-row").length + 1;
+            appendChannelDom(count);
+        }
+
+        async function saveChannels() {
+            const rows = document.querySelectorAll(".channel-row");
+            const channels = [];
+            rows.forEach(row => {
+                const enabled = row.querySelector(".ch-enabled").checked;
+                const channel_code = row.querySelector(".ch-code").value.trim();
+                const source_url = row.querySelector(".ch-url").value.trim();
+                const checkedRadio = row.querySelector("input[type='radio']:checked");
+                const source_type = checkedRadio ? checkedRadio.value : "usb";
+                if (channel_code) {
+                    channels.push({ enabled, channel_code, source_url, source_type });
+                }
+            });
+
+            await fetch(`${API_BASE}/api/channels`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ channels })
+            });
+            alert("通道設定已儲存並重新啟動擷取");
+            loadChannels();
+        }
+
+        // ==================== 2. 通道監看與終點線設定 ====================
+        async function refreshMonitor() {
+            try {
+                const res = await fetch(`${API_BASE}/api/monitor/status`);
+                const channels = await res.json();
+                const grid = document.getElementById("monitorGrid");
+                grid.innerHTML = "";
+
+                channels.forEach((ch, idx) => {
+                    const div = document.createElement("div");
+                    div.style.border = "1px solid black";
+                    div.style.padding = "8px";
+                    div.style.marginBottom = "8px";
+
+                    const statusText = ch.online ? `運作中 (FPS: ${ch.fps})` : "離線";
+                    const zoneStatus = (ch.finish_zone && ch.finish_zone.length >= 3) ? "已設定終點線" : "尚未設定終點線";
+                    const imgHtml = ch.live_frame
+                        ? `<img src="${ch.live_frame}" style="max-width:260px; display:block;">`
+                        : `<p>載入通道影像中</p>`;
+
+                    div.innerHTML = `
+                        ${idx + 1}. <span>通道位置：${ch.channel_code} (${ch.source_url}) - ${statusText} [${zoneStatus}]</span>
+                        ${imgHtml}
+                        <button onclick="openChannelDetail('${ch.channel_code}')">詳細內容與終點線設定</button>
+                    `;
+                    grid.appendChild(div);
+
+                    if (currentDetailChannel === ch.channel_code) {
+                        updateDetailPanel(ch);
+                    }
+                });
+            } catch (e) {
+                console.error("監看資料更新失敗", e);
+            }
+        }
+
+        async function openChannelDetail(channelCode) {
+            currentDetailChannel = channelCode;
+            document.getElementById("channelDetailPanel").style.display = "block";
+            document.getElementById("detailChannelCode").textContent = channelCode;
+            closeCorrectionBox();
+
+            const res = await fetch(`${API_BASE}/api/monitor/status`);
+            const channels = await res.json();
+            const target = channels.find(c => c.channel_code === channelCode);
+            if (target) {
+                editingZonePoints = target.finish_zone ? [...target.finish_zone] : [];
+                document.getElementById("zonePointCount").textContent = editingZonePoints.length;
+                updateDetailPanel(target);
+            }
+            await loadAllChannelLogs(channelCode);
+        }
+
+        function updateDetailPanel(ch) {
+            document.getElementById("detailChannelStatus").textContent = ch.online
+                ? `通道運作中 (FPS: ${ch.fps})`
+                : "通道離線";
+            document.getElementById("detailOcclusionRatio").textContent = ch.occlusion_ratio || 0;
+
+            if (ch.live_frame) {
+                latestCanvasFrameB64 = ch.live_frame;
+                drawZoneCanvas();
+            }
+
+            const latest = ch.latest_detection;
+            if (latest) {
+                currentLatestLogId = latest.id;
+                currentLatestImg = latest.image_base64 || "";
+                document.getElementById("detailLatestImg").src = currentLatestImg;
+                const confStr = latest.confidence ? ` [OCR信心度:${(latest.confidence * 100).toFixed(0)}%]` : "";
+                const runnerDesc = latest.name
+                    ? `${latest.bib_number} / ${latest.class_name} / ${latest.name} / ${latest.group_name} (${latest.time_str})${confStr}`
+                    : `${latest.bib_number} (未建檔人員 / ${latest.time_str})${confStr}`;
+                document.getElementById("detailLatestInfo").textContent = runnerDesc;
+            } else {
+                currentLatestLogId = null;
+                currentLatestImg = "";
+                document.getElementById("detailLatestImg").src = "";
+                document.getElementById("detailLatestInfo").textContent = "尚無壓線辨識紀錄";
+            }
+        }
+
+        const zoneCanvas = document.getElementById("zoneCanvas");
+        const zoneCtx = zoneCanvas.getContext("2d");
+
+        zoneCanvas.addEventListener("click", (e) => {
+            if (!currentDetailChannel) return;
+            if (editingZonePoints.length >= 4) {
+                editingZonePoints = [];
+            }
+            const rect = zoneCanvas.getBoundingClientRect();
+            const normX = (e.clientX - rect.left) / zoneCanvas.width;
+            const normY = (e.clientY - rect.top) / zoneCanvas.height;
+            editingZonePoints.push([Number(normX.toFixed(4)), Number(normY.toFixed(4))]);
+            document.getElementById("zonePointCount").textContent = editingZonePoints.length;
+            drawZoneCanvas();
+        });
+
+        function drawZoneCanvas() {
+            const img = new Image();
+            img.onload = () => {
+                zoneCanvas.height = Math.round(zoneCanvas.width * (img.height / img.width));
+                zoneCtx.clearRect(0, 0, zoneCanvas.width, zoneCanvas.height);
+                zoneCtx.drawImage(img, 0, 0, zoneCanvas.width, zoneCanvas.height);
+
+                if (editingZonePoints.length > 0) {
+                    zoneCtx.strokeStyle = "#FF0000";
+                    zoneCtx.lineWidth = 2;
+                    zoneCtx.fillStyle = "rgba(255, 0, 0, 0.25)";
+                    zoneCtx.beginPath();
+
+                    editingZonePoints.forEach((pt, i) => {
+                        const px = pt[0] * zoneCanvas.width;
+                        const py = pt[1] * zoneCanvas.height;
+                        if (i === 0) zoneCtx.moveTo(px, py);
+                        else zoneCtx.lineTo(px, py);
+                    });
+
+                    if (editingZonePoints.length >= 3) {
+                        zoneCtx.closePath();
+                        zoneCtx.fill();
+                    }
+                    zoneCtx.stroke();
+
+                    editingZonePoints.forEach((pt, i) => {
+                        const px = pt[0] * zoneCanvas.width;
+                        const py = pt[1] * zoneCanvas.height;
+                        zoneCtx.fillStyle = "#FFFF00";
+                        zoneCtx.fillRect(px - 4, py - 4, 8, 8);
+                        zoneCtx.fillStyle = "#000000";
+                        zoneCtx.fillText(String(i + 1), px + 6, py - 4);
+                    });
+                }
+            };
+            if (latestCanvasFrameB64) {
+                img.src = latestCanvasFrameB64;
+            }
+        }
+
+        function clearZonePoints() {
+            editingZonePoints = [];
+            document.getElementById("zonePointCount").textContent = "0";
+            drawZoneCanvas();
+        }
+
+        async function saveFinishZone() {
+            if (!currentDetailChannel) return;
+            if (editingZonePoints.length < 3) {
+                alert("請至少點擊 3 個頂點（建議 4 個頂點）框出終點線區域");
+                return;
+            }
+            await fetch(`${API_BASE}/api/channels/${currentDetailChannel}/zone`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ finish_zone: editingZonePoints })
+            });
+            alert("終點線範圍已儲存，並已自動取樣目前畫面作為空場基準顏色");
+            refreshMonitor();
+        }
+
+        async function recalibrateZone() {
+            if (!currentDetailChannel) return;
+            await fetch(`${API_BASE}/api/channels/${currentDetailChannel}/recalibrate`, {
+                method: "POST"
+            });
+            alert("已重新取樣目前終點線空場顏色作為基準");
+        }
+
+        async function loadAllChannelLogs(channelCode) {
+            const res = await fetch(`${API_BASE}/api/monitor/logs/${channelCode}`);
+            const logs = await res.json();
+            const container = document.getElementById("allChannelLogsContainer");
+            container.innerHTML = "";
+
+            logs.forEach(log => {
+                const item = document.createElement("div");
+                item.style.borderBottom = "1px solid black";
+                item.style.padding = "4px 0";
+                const info = log.name
+                    ? `${log.time_str} - 號碼牌 ${log.bib_number} ${log.class_name} ${log.name}`
+                    : `${log.time_str} - 號碼牌 ${log.bib_number}`;
+
+                item.innerHTML = `
+                    <span>${info} ${log.is_corrected ? "[已人工更正]" : ""}</span>
+                    <button onclick='openCorrectionBox(${log.id}, ${JSON.stringify(log.image_base64 || "")})'>這筆資料有誤</button>
+                `;
+                container.appendChild(item);
+            });
+        }
+
+        function openCorrectionBox(logId, imgB64) {
+            if (!logId) return;
+            targetCorrectionLogId = logId;
+            document.getElementById("correctionImg").src = imgB64 || "";
+            document.getElementById("correctBibInput").value = "";
+            document.getElementById("correctionBox").style.display = "block";
+        }
+
+        function closeCorrectionBox() {
+            targetCorrectionLogId = null;
+            document.getElementById("correctionBox").style.display = "none";
+        }
+
+        async function submitCorrection() {
+            const correctBib = document.getElementById("correctBibInput").value.trim();
+            if (!targetCorrectionLogId || !correctBib) {
+                alert("請輸入正確號碼牌");
+                return;
+            }
+            await fetch(`${API_BASE}/api/monitor/correct`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    log_id: targetCorrectionLogId,
+                    correct_bib_number: correctBib
+                })
+            });
+            alert("已更正辨識結果並重新計算成績");
+            closeCorrectionBox();
+            if (currentDetailChannel) {
+                await refreshMonitor();
+                await loadAllChannelLogs(currentDetailChannel);
+            }
+        }
+
+        function closeChannelDetail() {
+            currentDetailChannel = null;
+            document.getElementById("channelDetailPanel").style.display = "none";
+        }
+
+        // ==================== 3. 參賽人員 ====================
+        async function loadRunners() {
+            const res = await fetch(`${API_BASE}/api/runners`);
+            const runners = await res.json();
+            const tbody = document.getElementById("runnersTableBody");
+            tbody.innerHTML = "";
+
+            runners.forEach(r => {
+                const tr = document.createElement("tr");
+                tr.innerHTML = `
+                    <td><input type="checkbox" class="runner-checkbox" value="${r.bib_number}"></td>
+                    <td>${r.bib_number}</td>
+                    <td>${r.class_name}</td>
+                    <td>${r.name}</td>
+                    <td>${r.gender}</td>
+                    <td>${r.group_name}</td>
+                    <td><button onclick="deleteSingleRunner('${r.bib_number}')">刪除</button></td>
+                `;
+                tbody.appendChild(tr);
+            });
+        }
+
+        async function addRunner() {
+            const payload = {
+                bib_number: document.getElementById("newBibNumber").value.trim(),
+                class_name: document.getElementById("newClassName").value.trim(),
+                name: document.getElementById("newName").value.trim(),
+                gender: document.getElementById("newGender").value.trim(),
+                group_name: document.getElementById("newGroupName").value.trim()
+            };
+            if (!payload.bib_number) {
+                alert("號碼牌為必填");
+                return;
+            }
+            await fetch(`${API_BASE}/api/runners`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(payload)
+            });
+            loadRunners();
+        }
+
+        function toggleAllRunners(source) {
+            document.querySelectorAll(".runner-checkbox").forEach(cb => cb.checked = source.checked);
+        }
+
+        async function deleteSingleRunner(bibNumber) {
+            await fetch(`${API_BASE}/api/runners/delete`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ bib_numbers: [bibNumber] })
+            });
+            loadRunners();
+        }
+
+        async function deleteSelectedRunners() {
+            const ids = Array.from(document.querySelectorAll(".runner-checkbox:checked")).map(cb => cb.value);
+            if (ids.length === 0) return;
+            await fetch(`${API_BASE}/api/runners/delete`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ bib_numbers: ids })
+            });
+            loadRunners();
+        }
+
+        async function handleCsvUpload(event) {
+            const file = event.target.files[0];
+            if (!file) return;
+            const formData = new FormData();
+            formData.append("file", file);
+
+            const res = await fetch(`${API_BASE}/api/runners/import_csv`, {
+                method: "POST",
+                body: formData
+            });
+            const data = await res.json();
+            alert(`匯入完成，共 ${data.imported || 0} 筆`);
+            event.target.value = "";
+            loadRunners();
+        }
+
+        function exportRunnersCsv() {
+            window.location.href = `${API_BASE}/api/runners/export_csv`;
+        }
+
+        // ==================== 4. 起跑設定 ====================
+        async function loadGroups() {
+            const res = await fetch(`${API_BASE}/api/groups`);
+            cachedGroups = await res.json();
+
+            const select = document.getElementById("groupSelect");
+            const currentVal = select.value;
+            select.innerHTML = `<option value="">請選擇</option>`;
+            cachedGroups.forEach(g => {
+                const opt = document.createElement("option");
+                opt.value = g.group_name;
+                opt.textContent = g.group_name;
+                select.appendChild(opt);
+            });
+            select.value = currentVal;
+            renderGroupStartsTable();
+        }
+
+        async function triggerGroupStart() {
+            const groupName = document.getElementById("groupSelect").value;
+            if (!groupName) {
+                alert("請選擇起跑組別");
+                return;
+            }
+            await fetch(`${API_BASE}/api/groups/start`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ group_name: groupName })
+            });
+            loadGroups();
+        }
+
+        function formatElapsed(seconds) {
+            if (!seconds || seconds < 0) return "00:00:00";
+            const hrs = Math.floor(seconds / 3600);
+            const mins = Math.floor((seconds % 3600) / 60);
+            const secs = Math.floor(seconds % 60);
+            return `${String(hrs).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+        }
+
+        function renderGroupStartsTable() {
+            const tbody = document.getElementById("groupStartsTableBody");
+            tbody.innerHTML = "";
+            const nowSec = Date.now() / 1000;
+
+            cachedGroups.forEach(g => {
+                const elapsed = g.start_time ? formatElapsed(nowSec - g.start_time) : "-";
+                const tr = document.createElement("tr");
+                tr.innerHTML = `
+                    <td>${g.group_name}</td>
+                    <td>${g.start_str}</td>
+                    <td>${elapsed}</td>
+                `;
+                tbody.appendChild(tr);
+            });
+        }
+
+        // ==================== 5. 成績管理與批量操作 ====================
+        function openFinishPhotoModal(bibNumber) {
+            const item = cachedResultsMap[bibNumber];
+            if (!item || !item.image_base64) return;
+            const chInfo = item.channel_code ? ` | 通道：${item.channel_code}` : "";
+            const timeInfo = item.finish_str ? ` | 壓線時間：${item.finish_str}` : "";
+            document.getElementById("photoModalTitle").textContent =
+                `號碼牌 ${item.bib_number} ${item.class_name} ${item.name}（成績：${item.duration_str}${chInfo}${timeInfo}）`;
+            document.getElementById("photoModalImg").src = item.image_base64;
+            document.getElementById("photoModal").style.display = "flex";
+        }
+
+        function closePhotoModal() {
+            document.getElementById("photoModal").style.display = "none";
+            document.getElementById("photoModalImg").src = "";
+        }
+
+        function toggleSingleResult(type, bibNumber, isChecked) {
+            const targetSet = type === "pending" ? selectedPendingIds : selectedApprovedIds;
+            if (isChecked) targetSet.add(bibNumber);
+            else targetSet.delete(bibNumber);
+            syncResultSelectionUI(type);
+        }
+
+        function toggleAllResults(type, sourceCheckbox) {
+            const selector = type === "pending" ? ".pending-result-cb" : ".approved-result-cb";
+            const targetSet = type === "pending" ? selectedPendingIds : selectedApprovedIds;
+            document.querySelectorAll(selector).forEach(cb => {
+                cb.checked = sourceCheckbox.checked;
+                if (sourceCheckbox.checked) targetSet.add(cb.value);
+                else targetSet.delete(cb.value);
+            });
+            syncResultSelectionUI(type);
+        }
+
+        function syncResultSelectionUI(type) {
+            const selector = type === "pending" ? ".pending-result-cb" : ".approved-result-cb";
+            const selectAllEl = document.getElementById(type === "pending" ? "selectAllPending" : "selectAllApproved");
+            const countEl = document.getElementById(type === "pending" ? "pendingSelectedCount" : "approvedSelectedCount");
+            const targetSet = type === "pending" ? selectedPendingIds : selectedApprovedIds;
+
+            const checkboxes = Array.from(document.querySelectorAll(selector));
+            countEl.textContent = `已勾選：${targetSet.size} 筆`;
+
+            if (checkboxes.length === 0) {
+                selectAllEl.checked = false;
+                selectAllEl.indeterminate = false;
+            } else {
+                const checkedCount = checkboxes.filter(cb => cb.checked).length;
+                selectAllEl.checked = checkedCount === checkboxes.length;
+                selectAllEl.indeterminate = checkedCount > 0 && checkedCount < checkboxes.length;
+            }
+        }
+
+        async function loadResults() {
+            const res = await fetch(`${API_BASE}/api/results`);
+            const results = await res.json();
+
+            const pendingBody = document.getElementById("pendingResultsBody");
+            const approvedBody = document.getElementById("approvedResultsBody");
+            pendingBody.innerHTML = "";
+            approvedBody.innerHTML = "";
+            cachedResultsMap = {};
+
+            const validPendingIds = new Set();
+            const validApprovedIds = new Set();
+
+            results.forEach(r => {
+                cachedResultsMap[r.bib_number] = r;
+                const photoHtml = r.image_base64
+                    ? `<img src="${r.image_base64}" class="finish-thumb" title="點擊放大檢視" onclick="openFinishPhotoModal('${r.bib_number}')">`
+                    : `<span>無照片</span>`;
+
+                const tr = document.createElement("tr");
+                if (r.status === "pending") {
+                    validPendingIds.add(r.bib_number);
+                    const isChecked = selectedPendingIds.has(r.bib_number) ? "checked" : "";
+                    tr.innerHTML = `
+                        <td><input type="checkbox" class="pending-result-cb" value="${r.bib_number}" ${isChecked} onchange="toggleSingleResult('pending', '${r.bib_number}', this.checked)"></td>
+                        <td>${photoHtml}</td>
+                        <td>${r.bib_number}</td>
+                        <td>${r.class_name}</td>
+                        <td>${r.name}</td>
+                        <td>${r.gender}</td>
+                        <td>${r.group_name}</td>
+                        <td>${r.duration_str}</td>
+                        <td>
+                            <button onclick="approveResult('${r.bib_number}')">通過審核</button>
+                            <button onclick="rejectResult('${r.bib_number}')">作廢刪除</button>
+                        </td>
+                    `;
+                    pendingBody.appendChild(tr);
+                } else {
+                    validApprovedIds.add(r.bib_number);
+                    const isChecked = selectedApprovedIds.has(r.bib_number) ? "checked" : "";
+                    tr.innerHTML = `
+                        <td><input type="checkbox" class="approved-result-cb" value="${r.bib_number}" ${isChecked} onchange="toggleSingleResult('approved', '${r.bib_number}', this.checked)"></td>
+                        <td>${photoHtml}</td>
+                        <td>${r.bib_number}</td>
+                        <td>${r.class_name}</td>
+                        <td>${r.name}</td>
+                        <td>${r.gender}</td>
+                        <td>${r.group_name}</td>
+                        <td>${r.duration_str}</td>
+                        <td>
+                            <button onclick="rejectResult('${r.bib_number}')">移除</button>
+                        </td>
+                    `;
+                    approvedBody.appendChild(tr);
+                }
+            });
+
+            selectedPendingIds.forEach(id => {
+                if (!validPendingIds.has(id)) selectedPendingIds.delete(id);
+            });
+            selectedApprovedIds.forEach(id => {
+                if (!validApprovedIds.has(id)) selectedApprovedIds.delete(id);
+            });
+
+            syncResultSelectionUI("pending");
+            syncResultSelectionUI("approved");
+        }
+
+        async function approveResult(bibNumber) {
+            await fetch(`${API_BASE}/api/results/approve`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ bib_number: bibNumber })
+            });
+            selectedPendingIds.delete(bibNumber);
+            loadResults();
+        }
+
+        async function rejectResult(bibNumber) {
+            await fetch(`${API_BASE}/api/results/reject`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ bib_number: bibNumber })
+            });
+            selectedPendingIds.delete(bibNumber);
+            selectedApprovedIds.delete(bibNumber);
+            loadResults();
+        }
+
+        async function batchApproveResults() {
+            const ids = Array.from(selectedPendingIds);
+            if (ids.length === 0) {
+                alert("請先勾選要通過審核的成績資料");
+                return;
+            }
+            if (!confirm(`確定要將勾選的 ${ids.length} 筆成績全部通過審核？`)) return;
+
+            await fetch(`${API_BASE}/api/results/batch_approve`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ bib_numbers: ids })
+            });
+            selectedPendingIds.clear();
+            loadResults();
+        }
+
+        async function batchRejectResults(type) {
+            const targetSet = type === "pending" ? selectedPendingIds : selectedApprovedIds;
+            const ids = Array.from(targetSet);
+            const actionName = type === "pending" ? "作廢刪除" : "移除";
+            if (ids.length === 0) {
+                alert(`請先勾選要${actionName}的成績資料`);
+                return;
+            }
+            if (!confirm(`確定要將勾選的 ${ids.length} 筆成績全部${actionName}？`)) return;
+
+            await fetch(`${API_BASE}/api/results/batch_reject`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ bib_numbers: ids })
+            });
+            targetSet.clear();
+            loadResults();
+        }
+
+        function exportResultsCsv() {
+            window.location.href = `${API_BASE}/api/results/export_csv`;
+        }
+
+        setInterval(() => {
+            const now = new Date();
+            document.getElementById("currentClock").textContent = now.toLocaleTimeString("zh-TW", { hour12: false });
+            if (activeTab === "起跑設定") {
+                renderGroupStartsTable();
+            }
+        }, 1000);
+
+        setInterval(() => {
+            if (activeTab === "通道監看") {
+                refreshMonitor();
+            } else if (activeTab === "成績") {
+                loadResults();
+            }
+        }, 1500);
+
+        loadChannels();
+    </script>
+</body>
+
+</html>

@@ -1,0 +1,528 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>弘明社區路跑 - 完賽成績即時看板</title>
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+        body {
+            margin: 0;
+            padding: 20px;
+            background-color: #ffffff;
+            color: #000000;
+            font-family: -apple-system, BlinkMacSystemFont, "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+            height: 100dvh;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+        header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 12px 20px;
+            background-color: #ffffff;
+            border: 1px solid #000000;
+            margin-bottom: 16px;
+        }
+        .title-area h1 {
+            margin: 0;
+            font-size: 24px;
+            letter-spacing: 1px;
+            color: #000000;
+        }
+        .title-area span {
+            font-size: 14px;
+            color: #000000;
+        }
+        .controls {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+        input, select, button {
+            background-color: #ffffff;
+            color: #000000;
+            border: 1px solid #000000;
+            padding: 6px 10px;
+            font-size: 14px;
+        }
+        button {
+            cursor: pointer;
+        }
+        button:hover {
+            background-color: #000000;
+            color: #ffffff;
+        }
+        main {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            background-color: #ffffff;
+            border: 1px solid #000000;
+            padding: 24px;
+            position: relative;
+            overflow: hidden;
+        }
+        /* 單人焦點卡片模式 */
+        .spotlight-card {
+            display: grid;
+            grid-template-columns: 1.2fr 1fr;
+            gap: 32px;
+            width: 100%;
+            max-width: 1180px;
+            height: 100%;
+            max-height: 620px;
+            background-color: #ffffff;
+            border: 1px solid #000000;
+            padding: 28px;
+            align-items: center;
+            animation: fadeIn 0.45s ease;
+        }
+        .spotlight-photo-box {
+            width: 100%;
+            height: 100%;
+            background-color: #ffffff;
+            border: 1px solid #000000;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            overflow: hidden;
+        }
+        .spotlight-photo-box img {
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+        }
+        .no-photo-text {
+            color: #000000;
+            font-size: 18px;
+        }
+        .spotlight-info {
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            gap: 18px;
+        }
+        .group-badge {
+            display: inline-block;
+            align-self: flex-start;
+            background-color: #ffffff;
+            border: 1px solid #000000;
+            padding: 6px 14px;
+            font-size: 18px;
+            font-weight: 700;
+            color: #000000;
+        }
+        .runner-name {
+            font-size: 54px;
+            font-weight: 700;
+            margin: 0;
+            line-height: 1.15;
+            color: #000000;
+        }
+        .runner-meta {
+            font-size: 24px;
+            color: #000000;
+            margin: 0;
+        }
+        .time-box {
+            margin-top: 12px;
+            padding: 20px 24px;
+            background-color: #ffffff;
+            border: 2px solid #000000;
+        }
+        .time-label {
+            font-size: 16px;
+            color: #000000;
+            margin-bottom: 6px;
+        }
+        .time-value {
+            font-size: 62px;
+            font-weight: 700;
+            font-variant-numeric: tabular-nums;
+            letter-spacing: 2px;
+            color: #000000;
+        }
+
+        /* 多筆分頁格狀模式 */
+        .grid-board {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            grid-template-rows: repeat(2, 1fr);
+            gap: 18px;
+            width: 100%;
+            height: 100%;
+            animation: fadeIn 0.45s ease;
+        }
+        .grid-item {
+            background-color: #ffffff;
+            border: 1px solid #000000;
+            padding: 16px;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+        }
+        .grid-thumb {
+            width: 100%;
+            height: 160px;
+            background-color: #ffffff;
+            border: 1px solid #000000;
+            overflow: hidden;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            margin-bottom: 12px;
+        }
+        .grid-thumb img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+        }
+        .grid-item-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: baseline;
+            margin-bottom: 6px;
+        }
+        .grid-name {
+            font-size: 24px;
+            font-weight: 700;
+            color: #000000;
+        }
+        .grid-meta {
+            font-size: 15px;
+            color: #000000;
+        }
+        .grid-time {
+            font-size: 30px;
+            font-weight: 700;
+            font-variant-numeric: tabular-nums;
+            text-align: right;
+            margin-top: 8px;
+            padding-top: 8px;
+            border-top: 1px solid #000000;
+            color: #000000;
+        }
+
+        .empty-state {
+            font-size: 24px;
+            color: #000000;
+            text-align: center;
+        }
+
+        footer {
+            margin-top: 14px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            font-size: 14px;
+            color: #000000;
+            padding: 0 6px;
+        }
+        .progress-bar-wrap {
+            width: 240px;
+            height: 8px;
+            background-color: #ffffff;
+            border: 1px solid #000000;
+            overflow: hidden;
+        }
+        .progress-bar-fill {
+            height: 100%;
+            width: 0%;
+            background-color: #000000;
+            transition: width 0.1s linear;
+        }
+
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(6px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+    </style>
+</head>
+
+<body>
+    <header>
+        <div class="title-area">
+            <h1>弘明社區路跑 完賽成績看板</h1>
+            <span id="clockText">載入時間中...</span>
+        </div>
+
+        <div class="controls">
+            <label>API：</label>
+            <input type="text" id="apiBaseInput" style="width: 180px;">
+            <button onclick="saveApiBase()">套用</button>
+
+            <label>組別：</label>
+            <select id="groupFilter" onchange="onFilterChange()">
+                <option value="ALL">全部組別</option>
+            </select>
+
+            <label>顯示模式：</label>
+            <select id="modeSelect" onchange="onModeChange()">
+                <option value="spotlight">單人焦點輪播</option>
+                <option value="grid">六宮格分頁輪播</option>
+            </select>
+
+            <label>秒數：</label>
+            <select id="intervalSelect" onchange="onIntervalChange()">
+                <option value="3000">3 秒</option>
+                <option value="4000" selected>4 秒</option>
+                <option value="6000">6 秒</option>
+                <option value="8000">8 秒</option>
+            </select>
+
+            <button id="pauseBtn" onclick="togglePause()">暫停輪播</button>
+            <button onclick="nextSlide()">下一頁</button>
+            <button onclick="toggleFullScreen()">全螢幕</button>
+        </div>
+    </header>
+
+    <main id="boardContainer">
+        <div class="empty-state">尚無已審核通過的完賽成績資料</div>
+    </main>
+
+    <footer>
+        <div id="statusSummary">已審核完賽人數：0 人</div>
+        <div style="display: flex; align-items: center; gap: 12px;">
+            <span id="pageIndicator">第 0 / 0 頁</span>
+            <div class="progress-bar-wrap">
+                <div class="progress-bar-fill" id="progressBar"></div>
+            </div>
+        </div>
+    </footer>
+
+    <script>
+        let API_BASE = localStorage.getItem("race_api_base") || "http://127.0.0.1:8000";
+        document.getElementById("apiBaseInput").value = API_BASE;
+
+        let approvedList = [];
+        let filteredList = [];
+        let currentIndex = 0;
+        let displayMode = "spotlight"; // spotlight | grid
+        let slideIntervalMs = 4000;
+        let isPaused = false;
+        let elapsedMs = 0;
+        const GRID_PAGE_SIZE = 6;
+
+        function saveApiBase() {
+            API_BASE = document.getElementById("apiBaseInput").value.trim().replace(/\/$/, "");
+            localStorage.setItem("race_api_base", API_BASE);
+            fetchApprovedResults();
+        }
+
+        function updateClock() {
+            const now = new Date();
+            document.getElementById("clockText").textContent =
+                "現在時間：" + now.toLocaleTimeString("zh-TW", { hour12: false });
+        }
+
+        async function fetchApprovedResults() {
+            try {
+                const res = await fetch(`${API_BASE}/api/results`);
+                const data = await res.json();
+                // 僅保留已審核通過的成績，並依照時間先後排序（不顯示名次）
+                approvedList = data
+                    .filter(item => item.status === "approved")
+                    .sort((a, b) => (a.finish_time || 0) - (b.finish_time || 0));
+
+                updateGroupFilterOptions();
+                applyFilter();
+            } catch (e) {
+                console.error("無法取得成績資料", e);
+            }
+        }
+
+        function updateGroupFilterOptions() {
+            const select = document.getElementById("groupFilter");
+            const currentVal = select.value;
+            const groups = Array.from(new Set(approvedList.map(x => x.group_name).filter(Boolean)));
+
+            select.innerHTML = `<option value="ALL">全部組別</option>`;
+            groups.forEach(g => {
+                const opt = document.createElement("option");
+                opt.value = g;
+                opt.textContent = g;
+                select.appendChild(opt);
+            });
+
+            if (groups.includes(currentVal)) {
+                select.value = currentVal;
+            } else {
+                select.value = "ALL";
+            }
+        }
+
+        function applyFilter() {
+            const selectedGroup = document.getElementById("groupFilter").value;
+            filteredList = selectedGroup === "ALL"
+                ? [...approvedList]
+                : approvedList.filter(x => x.group_name === selectedGroup);
+
+            document.getElementById("statusSummary").textContent =
+                `已審核完賽人數：${filteredList.length} 人`;
+
+            const totalPages = getTotalPages();
+            if (totalPages === 0) {
+                currentIndex = 0;
+            } else if (currentIndex >= totalPages) {
+                currentIndex = 0;
+            }
+            renderBoard();
+        }
+
+        function getTotalPages() {
+            if (filteredList.length === 0) return 0;
+            if (displayMode === "spotlight") return filteredList.length;
+            return Math.ceil(filteredList.length / GRID_PAGE_SIZE);
+        }
+
+        function renderBoard() {
+            const container = document.getElementById("boardContainer");
+            const pageIndicator = document.getElementById("pageIndicator");
+            const totalPages = getTotalPages();
+
+            if (totalPages === 0) {
+                container.innerHTML = `<div class="empty-state">尚無已審核通過的完賽成績資料</div>`;
+                pageIndicator.textContent = "第 0 / 0 頁";
+                return;
+            }
+
+            pageIndicator.textContent = `第 ${currentIndex + 1} / ${totalPages} 頁`;
+
+            if (displayMode === "spotlight") {
+                const item = filteredList[currentIndex];
+                const imgHtml = item.image_base64
+                    ? `<img src="${item.image_base64}" alt="衝線照片">`
+                    : `<div class="no-photo-text">無衝線照片</div>`;
+
+                container.innerHTML = `
+                    <div class="spotlight-card">
+                        <div class="spotlight-photo-box">${imgHtml}</div>
+                        <div class="spotlight-info">
+                            <span class="group-badge">${escapeHtml(item.group_name || "未分組")}</span>
+                            <h2 class="runner-name">${escapeHtml(item.name || "未填寫姓名")}</h2>
+                            <p class="runner-meta">
+                                學號：${escapeHtml(item.student_id)} ｜ 班級：${escapeHtml(item.class_name || "-")} ｜ 性別：${escapeHtml(item.gender || "-")}
+                            </p>
+                            <div class="time-box">
+                                <div class="time-label">完賽成績</div>
+                                <div class="time-value">${escapeHtml(item.duration_str)}</div>
+                            </div>
+                        </div>
+                    </div>
+                `;
+            } else {
+                const start = currentIndex * GRID_PAGE_SIZE;
+                const slice = filteredList.slice(start, start + GRID_PAGE_SIZE);
+
+                let cardsHtml = `<div class="grid-board">`;
+                slice.forEach(item => {
+                    const imgHtml = item.image_base64
+                        ? `<img src="${item.image_base64}" alt="衝線照片">`
+                        : `<div class="no-photo-text">無衝線照片</div>`;
+
+                    cardsHtml += `
+                        <div class="grid-item">
+                            <div>
+                                <div class="grid-thumb">${imgHtml}</div>
+                                <div class="grid-item-header">
+                                    <span class="grid-name">${escapeHtml(item.name || "未填寫姓名")}</span>
+                                    <span class="grid-meta">${escapeHtml(item.group_name || "")}</span>
+                                </div>
+                                <div class="grid-meta">
+                                    ${escapeHtml(item.student_id)} ｜ ${escapeHtml(item.class_name || "-")} ｜ ${escapeHtml(item.gender || "-")}
+                                </div>
+                            </div>
+                            <div class="grid-time">${escapeHtml(item.duration_str)}</div>
+                        </div>
+                    `;
+                });
+                cardsHtml += `</div>`;
+                container.innerHTML = cardsHtml;
+            }
+        }
+
+        function nextSlide() {
+            const totalPages = getTotalPages();
+            if (totalPages === 0) return;
+            currentIndex = (currentIndex + 1) % totalPages;
+            elapsedMs = 0;
+            document.getElementById("progressBar").style.width = "0%";
+            renderBoard();
+        }
+
+        function onFilterChange() {
+            currentIndex = 0;
+            elapsedMs = 0;
+            applyFilter();
+        }
+
+        function onModeChange() {
+            displayMode = document.getElementById("modeSelect").value;
+            currentIndex = 0;
+            elapsedMs = 0;
+            renderBoard();
+        }
+
+        function onIntervalChange() {
+            slideIntervalMs = Number(document.getElementById("intervalSelect").value);
+            elapsedMs = 0;
+        }
+
+        function togglePause() {
+            isPaused = !isPaused;
+            document.getElementById("pauseBtn").textContent = isPaused ? "繼續輪播" : "暫停輪播";
+        }
+
+        function toggleFullScreen() {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(() => {});
+            } else {
+                document.exitFullscreen().catch(() => {});
+            }
+        }
+
+        function escapeHtml(str) {
+            if (str === null || str === undefined) return "";
+            return String(str)
+                .replace(/&/g, "&amp;")
+                .replace(/</g, "&lt;")
+                .replace(/>/g, "&gt;")
+                .replace(/"/g, "&quot;")
+                .replace(/'/g, "&#39;");
+        }
+
+        // 時鐘更新
+        setInterval(updateClock, 1000);
+        updateClock();
+
+        // 輪播進度條與自動換頁計時器
+        setInterval(() => {
+            if (isPaused || getTotalPages() <= 1) {
+                document.getElementById("progressBar").style.width = "0%";
+                return;
+            }
+            elapsedMs += 100;
+            const pct = Math.min(100, (elapsedMs / slideIntervalMs) * 100);
+            document.getElementById("progressBar").style.width = pct + "%";
+
+            if (elapsedMs >= slideIntervalMs) {
+                nextSlide();
+            }
+        }, 100);
+
+        // 每 3 秒背景同步最新已審核成績
+        setInterval(fetchApprovedResults, 3000);
+        fetchApprovedResults();
+    </script>
+</body>
+
+</html>
