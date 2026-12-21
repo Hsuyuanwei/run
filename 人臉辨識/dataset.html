@@ -76,27 +76,42 @@
             </div>
 
             <div class="box">
-                <p><strong>2. 提供正面照片（擇一方式：上傳照片檔 或 現場攝影機快拍）</strong></p>
+                <p><strong>2. 提供正面照片（擇一方式：上傳照片檔、本機攝影機快拍 或 主控台通道攝影機）</strong></p>
                 <div>
                     <label>方式A - 選擇正面照檔案：</label>
                     <input type="file" id="singlePhotoFile" accept="image/*" onchange="previewUploadedFile(event)">
                 </div>
 
                 <div style="margin-top: 10px;">
-                    <label>方式B - 現場攝影機快拍：</label>
+                    <label>方式B - 本機攝影機快拍：</label>
                     <button type="button" onclick="startCamera()">開啟攝影機</button>
                     <button type="button" onclick="capturePhoto()">擷取正面快照</button>
                     <button type="button" onclick="stopCamera()">關閉攝影機</button>
                 </div>
 
-                <div style="margin-top: 10px; display: flex; gap: 20px; align-items: flex-start;">
+                <div style="margin-top: 10px;">
+                    <label>方式C - 使用主控台通道攝影機：</label>
+                    <select id="channelCamSelect">
+                        <option value="">載入通道中...</option>
+                    </select>
+                    <button type="button" onclick="loadMainChannels()">重新載入通道</button>
+                    <button type="button" onclick="startChannelPreview()">連線預覽</button>
+                    <button type="button" onclick="captureChannelPhoto()">擷取通道快照</button>
+                    <button type="button" onclick="stopChannelPreview()">停止預覽</button>
+                </div>
+
+                <div style="margin-top: 10px; display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap;">
                     <div>
-                        <p>即時攝影機畫面</p>
-                        <video id="cameraVideo" width="320" height="240" autoplay playsinline style="border:1px solid black;"></video>
+                        <p>即時攝影機畫面（本機）</p>
+                        <video id="cameraVideo" width="280" height="210" autoplay playsinline style="border:1px solid black;"></video>
+                    </div>
+                    <div>
+                        <p>通道攝影機畫面</p>
+                        <img id="channelPreviewImg" src="" alt="尚未連線通道" style="width: 280px; height: 210px; object-fit: contain; border:1px solid black; display:block;">
                     </div>
                     <div>
                         <p>待綁定正面照預覽</p>
-                        <img id="photoPreview" src="" alt="尚未選擇或擷取照片" style="max-width: 240px; max-height: 240px; border:1px solid black; display:block;">
+                        <img id="photoPreview" src="" alt="尚未選擇或擷取照片" style="max-width: 210px; max-height: 210px; border:1px solid black; display:block;">
                         <button type="button" style="margin-top:6px;" onclick="clearPhotoSelection()">清除照片</button>
                     </div>
                 </div>
@@ -159,7 +174,7 @@
     </main>
 
     <footer>
-        <p>人臉資料庫建置工具 v1.0 | 資料庫檔案：runners_db.pkl &amp; race_system.db</p>
+        <p>人臉資料庫建置工具 v1.1 | 資料庫檔案：runners_db.pkl &amp; race_system.db</p>
     </footer>
 
     <script>
@@ -172,6 +187,10 @@
         let mediaStream = null;
         let capturedBase64 = "";
 
+        // 通道攝影機預覽相關變數
+        let channelPreviewTimer = null;
+        let latestChannelFrameB64 = "";
+
         function saveEndpoints() {
             DATASET_API = document.getElementById("datasetApiUrl").value.trim().replace(/\/$/, "");
             MAIN_API = document.getElementById("mainServerApiUrl").value.trim().replace(/\/$/, "");
@@ -179,6 +198,7 @@
             localStorage.setItem("race_api_base", MAIN_API);
             alert("API 網址設定已儲存");
             loadDatasetList();
+            loadMainChannels();
         }
 
         function switchTab(tabId) {
@@ -186,6 +206,12 @@
             document.getElementById(tabId).classList.add("active");
             if (tabId === "資料庫總覽" || tabId === "單筆建檔") {
                 loadDatasetList();
+            }
+            if (tabId === "單筆建檔") {
+                loadMainChannels();
+            } else {
+                stopChannelPreview();
+                stopCamera();
             }
         }
 
@@ -215,8 +241,9 @@
             }
         }
 
-        // ==================== 攝影機與照片預覽 ====================
+        // ==================== 方式B：本機攝影機 ====================
         async function startCamera() {
+            stopChannelPreview();
             try {
                 mediaStream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 } });
                 document.getElementById("cameraVideo").srcObject = mediaStream;
@@ -250,6 +277,78 @@
             document.getElementById("photoPreview").src = capturedBase64;
         }
 
+        // ==================== 方式C：主控台通道攝影機 ====================
+        async function loadMainChannels() {
+            const select = document.getElementById("channelCamSelect");
+            try {
+                const res = await fetch(`${MAIN_API}/api/monitor/status`);
+                const channels = await res.json();
+                const prevVal = select.value;
+                select.innerHTML = "";
+                if (!channels.length) {
+                    select.innerHTML = `<option value="">目前無可用通道</option>`;
+                    return;
+                }
+                channels.forEach(ch => {
+                    const opt = document.createElement("option");
+                    opt.value = ch.channel_code;
+                    opt.textContent = `${ch.channel_code} (${ch.online ? "運作中" : "離線"})`;
+                    select.appendChild(opt);
+                });
+                if (prevVal && channels.some(c => c.channel_code === prevVal)) {
+                    select.value = prevVal;
+                }
+            } catch (e) {
+                select.innerHTML = `<option value="">無法連線至計時主機</option>`;
+                console.error("讀取通道失敗", e);
+            }
+        }
+
+        function startChannelPreview() {
+            const code = document.getElementById("channelCamSelect").value;
+            if (!code) {
+                alert("請先選擇通道");
+                return;
+            }
+            stopCamera();
+            stopChannelPreview();
+
+            const fetchFrame = async () => {
+                try {
+                    const res = await fetch(`${MAIN_API}/api/monitor/status`);
+                    const channels = await res.json();
+                    const target = channels.find(c => c.channel_code === code);
+                    if (target && target.live_frame) {
+                        latestChannelFrameB64 = target.live_frame;
+                        document.getElementById("channelPreviewImg").src = latestChannelFrameB64;
+                    }
+                } catch (e) {
+                    console.error("更新通道畫面失敗", e);
+                }
+            };
+
+            fetchFrame();
+            channelPreviewTimer = setInterval(fetchFrame, 500);
+        }
+
+        function stopChannelPreview() {
+            if (channelPreviewTimer) {
+                clearInterval(channelPreviewTimer);
+                channelPreviewTimer = null;
+            }
+        }
+
+        function captureChannelPhoto() {
+            if (!latestChannelFrameB64) {
+                alert("尚未取得通道畫面，請先點擊「連線預覽」");
+                return;
+            }
+            capturedBase64 = latestChannelFrameB64;
+            document.getElementById("singlePhotoFile").value = "";
+            document.getElementById("photoPreview").src = capturedBase64;
+        }
+
+        // ==================== 照片預覽與清除 ====================
         function previewUploadedFile(event) {
             const file = event.target.files[0];
             if (!file) return;
@@ -452,7 +551,9 @@
             }
         }
 
+        // 初始化載入
         loadDatasetList();
+        loadMainChannels();
     </script>
 </body>
 
