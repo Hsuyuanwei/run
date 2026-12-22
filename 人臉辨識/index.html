@@ -65,6 +65,21 @@
             align-items: center;
             gap: 8px;
         }
+        .det-box {
+            margin: 6px 0;
+            padding: 4px 8px;
+            border: 1px solid #666;
+            background: #f5f5f5;
+            font-size: 13px;
+        }
+        .det-ok {
+            color: #0b6e22;
+            font-weight: bold;
+        }
+        .det-unknown {
+            color: #b00020;
+            font-weight: bold;
+        }
     </style>
 </head>
 
@@ -105,9 +120,10 @@
                     <p><strong>終點線範圍設定（請在下方畫面依序點擊4個頂點框出地上終點線）</strong></p>
                     <canvas id="zoneCanvas" width="480" height="270"></canvas>
                     <p>已選頂點數：<span id="zonePointCount">0</span> / 4（目前踩線遮擋率：<span id="detailOcclusionRatio">0</span>%）</p>
+                    <p>即時辨識結果：<span id="detailLiveDetections">尚無偵測到人臉</span></p>
                     <button onclick="clearZonePoints()">清除重畫</button>
                     <button onclick="saveFinishZone()">儲存終點線範圍</button>
-                    <button onclick="recalibrateZone()">重新校正空場基準色</button>
+                    <button onclick="recalibrateZone()">重新校正背景模型</button>
                 </div>
 
                 <p>最近一筆壓線辨識資訊</p>
@@ -174,6 +190,9 @@
                 <option value="">請選擇</option>
             </select>
             <button onclick="triggerGroupStart()">設定起跑</button>
+            <button onclick="stopGroupStart(document.getElementById('groupSelect').value)">停止計時</button>
+            <button onclick="resetGroupStart(document.getElementById('groupSelect').value)">重置</button>
+            <button onclick="resetAllRecords()" style="color: #b00020;">一鍵重置所有比賽紀錄</button>
 
             <table style="margin-top: 10px;">
                 <thead>
@@ -181,6 +200,8 @@
                         <th>組別</th>
                         <th>起跑時間</th>
                         <th>經過時長</th>
+                        <th>狀態</th>
+                        <th>操作</th>
                     </tr>
                 </thead>
                 <tbody id="groupStartsTableBody"></tbody>
@@ -265,11 +286,9 @@
         let cachedGroups = [];
         let cachedResultsMap = {};
 
-        // 成績多選狀態記錄（避免定時刷新洗掉勾選）
         let selectedPendingIds = new Set();
         let selectedApprovedIds = new Set();
 
-        // 終點線畫布相關變數
         let editingZonePoints = [];
         let latestCanvasFrameB64 = "";
 
@@ -354,6 +373,19 @@
         }
 
         // ==================== 2. 通道監看與終點線設定 ====================
+        function formatLiveDetectionsHtml(dets) {
+            if (!dets || dets.length === 0) {
+                return `<span>尚無偵測到人臉</span>`;
+            }
+            return dets.map(d => {
+                if (d.recognized) {
+                    const extra = d.name ? ` ${d.class_name} ${d.name}` : "";
+                    return `<span class="det-ok">[${d.student_id}${extra} (${d.similarity})]</span>`;
+                }
+                return `<span class="det-unknown">[未建檔人員]</span>`;
+            }).join(" ");
+        }
+
         async function refreshMonitor() {
             try {
                 const res = await fetch(`${API_BASE}/api/monitor/status`);
@@ -371,12 +403,17 @@
                     const statusText = ch.online ? `運作中 (FPS: ${ch.fps})` : "離線";
                     const zoneStatus = (ch.finish_zone && ch.finish_zone.length >= 3) ? "已設定終點線" : "尚未設定終點線";
                     const imgHtml = ch.live_frame
-                        ? `<img src="${ch.live_frame}" style="max-width:260px; display:block;">`
+                        ? `<img src="${ch.live_frame}" style="max-width:320px; display:block;">`
                         : `<p>載入通道影像中</p>`;
+
+                    const detHtml = formatLiveDetectionsHtml(ch.current_detections);
 
                     div.innerHTML = `
                         ${idx + 1}. <span>通道位置：${ch.channel_code} (${ch.source_url}) - ${statusText} [${zoneStatus}]</span>
                         ${imgHtml}
+                        <div class="det-box">
+                            目前佔線率：<strong>${ch.occlusion_ratio || 0}%</strong> ｜ 即時辨識：${detHtml}
+                        </div>
                         <button onclick="openChannelDetail('${ch.channel_code}')">詳細內容與終點線設定</button>
                     `;
                     grid.appendChild(div);
@@ -412,6 +449,7 @@
                 ? `通道運作中 (FPS: ${ch.fps})`
                 : "通道離線";
             document.getElementById("detailOcclusionRatio").textContent = ch.occlusion_ratio || 0;
+            document.getElementById("detailLiveDetections").innerHTML = formatLiveDetectionsHtml(ch.current_detections);
 
             if (ch.live_frame) {
                 latestCanvasFrameB64 = ch.live_frame;
@@ -509,7 +547,7 @@
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ finish_zone: editingZonePoints })
             });
-            alert("終點線範圍已儲存，並已自動取樣目前畫面作為空場基準顏色");
+            alert("終點線範圍已儲存，並已重設背景模型");
             refreshMonitor();
         }
 
@@ -518,7 +556,7 @@
             await fetch(`${API_BASE}/api/channels/${currentDetailChannel}/recalibrate`, {
                 method: "POST"
             });
-            alert("已重新取樣目前終點線空場顏色作為基準");
+            alert("已重新校正背景模型");
         }
 
         async function loadAllChannelLogs(channelCode) {
@@ -701,6 +739,42 @@
             loadGroups();
         }
 
+        async function stopGroupStart(groupName) {
+            if (!groupName) {
+                alert("請選擇要停止計時的組別");
+                return;
+            }
+            await fetch(`${API_BASE}/api/groups/stop`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ group_name: groupName })
+            });
+            await loadGroups();
+        }
+
+        async function resetGroupStart(groupName) {
+            if (!groupName) {
+                alert("請選擇要重置的組別");
+                return;
+            }
+            if (!confirm(`確定要重置「${groupName}」的計時嗎？`)) return;
+
+            const clearResults = confirm("是否同時清除該組「已經產生」的成績與冷卻狀態（重跑時建議按「確定」）？");
+
+            await fetch(`${API_BASE}/api/groups/reset`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    group_name: groupName,
+                    clear_results: clearResults
+                })
+            });
+            await loadGroups();
+            if (clearResults) {
+                await loadResults();
+            }
+        }
+
         function formatElapsed(seconds) {
             if (!seconds || seconds < 0) return "00:00:00";
             const hrs = Math.floor(seconds / 3600);
@@ -715,15 +789,52 @@
             const nowSec = Date.now() / 1000;
 
             cachedGroups.forEach(g => {
-                const elapsed = g.start_time ? formatElapsed(nowSec - g.start_time) : "-";
+                let elapsed = "-";
+                let statusText = "尚未起跑";
+                let actionBtns = `<span>-</span>`;
+
+                if (g.start_time) {
+                    if (g.stop_time) {
+                        elapsed = formatElapsed(g.stop_time - g.start_time);
+                        statusText = "已停止";
+                        actionBtns = `<button onclick="resetGroupStart('${g.group_name}')">重置</button>`;
+                    } else {
+                        elapsed = formatElapsed(nowSec - g.start_time);
+                        statusText = "計時中";
+                        actionBtns = `
+                            <button onclick="stopGroupStart('${g.group_name}')">停止計時</button>
+                            <button onclick="resetGroupStart('${g.group_name}')">重置</button>
+                        `;
+                    }
+                }
+
                 const tr = document.createElement("tr");
                 tr.innerHTML = `
                     <td>${g.group_name}</td>
                     <td>${g.start_str}</td>
                     <td>${elapsed}</td>
+                    <td>${statusText}</td>
+                    <td>${actionBtns}</td>
                 `;
                 tbody.appendChild(tr);
             });
+        }
+
+        async function resetAllRecords() {
+            const ok = confirm("確定要清空所有「起跑時間、壓線辨識紀錄、成績」嗎？\n（通道設定、終點線、參賽名單、人臉資料庫都會保留）");
+            if (!ok) return;
+
+            await fetch(`${API_BASE}/api/system/reset_records`, {
+                method: "POST"
+            });
+            selectedPendingIds.clear();
+            selectedApprovedIds.clear();
+            await loadGroups();
+            await loadResults();
+            if (currentDetailChannel) {
+                await loadAllChannelLogs(currentDetailChannel);
+            }
+            alert("所有比賽紀錄已重置完成");
         }
 
         // ==================== 5. 成績管理與批量操作 ====================
@@ -844,7 +955,6 @@
                 }
             });
 
-            // 清除已不存在於列表中的舊勾選紀錄
             selectedPendingIds.forEach(id => {
                 if (!validPendingIds.has(id)) selectedPendingIds.delete(id);
             });
