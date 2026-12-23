@@ -296,6 +296,7 @@
             API_BASE = document.getElementById("apiBaseUrl").value.trim().replace(/\/$/, "");
             localStorage.setItem("race_api_base", API_BASE);
             alert("已更新API網址：" + API_BASE);
+            document.getElementById("monitorGrid").innerHTML = "";
             loadChannels();
         }
 
@@ -368,6 +369,7 @@
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ channels })
             });
+            document.getElementById("monitorGrid").innerHTML = "";
             alert("通道設定已儲存並重新啟動擷取");
             loadChannels();
         }
@@ -391,32 +393,38 @@
                 const res = await fetch(`${API_BASE}/api/monitor/status`);
                 const channels = await res.json();
                 const grid = document.getElementById("monitorGrid");
-                grid.innerHTML = "";
 
                 channels.forEach((ch, idx) => {
-                    const div = document.createElement("div");
-                    div.className = "videomionter";
-                    div.style.border = "1px solid black";
-                    div.style.padding = "8px";
-                    div.style.marginBottom = "8px";
+                    const cardId = `monitor-card-${ch.channel_code}`;
+                    let div = document.getElementById(cardId);
 
                     const statusText = ch.online ? `運作中 (FPS: ${ch.fps})` : "離線";
                     const zoneStatus = (ch.finish_zone && ch.finish_zone.length >= 3) ? "已設定終點線" : "尚未設定終點線";
-                    const imgHtml = ch.live_frame
-                        ? `<img src="${ch.live_frame}" style="max-width:320px; display:block;">`
-                        : `<p>載入通道影像中</p>`;
-
                     const detHtml = formatLiveDetectionsHtml(ch.current_detections);
 
-                    div.innerHTML = `
-                        ${idx + 1}. <span>通道位置：${ch.channel_code} (${ch.source_url}) - ${statusText} [${zoneStatus}]</span>
-                        ${imgHtml}
-                        <div class="det-box">
-                            目前佔線率：<strong>${ch.occlusion_ratio || 0}%</strong> ｜ 即時辨識：${detHtml}
-                        </div>
-                        <button onclick="openChannelDetail('${ch.channel_code}')">詳細內容與終點線設定</button>
-                    `;
-                    grid.appendChild(div);
+                    // 只有卡片不存在時才建立 DOM 與 MJPEG 串流 <img>
+                    if (!div) {
+                        div = document.createElement("div");
+                        div.id = cardId;
+                        div.className = "videomionter";
+                        div.style.border = "1px solid black";
+                        div.style.padding = "8px";
+                        div.style.marginBottom = "8px";
+                        div.innerHTML = `
+                            ${idx + 1}. <span class="ch-title"></span>
+                            <img class="ch-stream" src="${API_BASE}/api/monitor/stream/${ch.channel_code}" style="max-width:320px; display:block;">
+                            <div class="det-box">
+                                目前佔線率：<strong class="ch-occ">0%</strong> ｜ 即時辨識：<span class="ch-det"></span>
+                            </div>
+                            <button onclick="openChannelDetail('${ch.channel_code}')">詳細內容與終點線設定</button>
+                        `;
+                        grid.appendChild(div);
+                    }
+
+                    // 之後每次更新只修改文字，不動 <img>，畫面就會保持滑順
+                    div.querySelector(".ch-title").textContent = `通道位置：${ch.channel_code} (${ch.source_url}) - ${statusText} [${zoneStatus}]`;
+                    div.querySelector(".ch-occ").textContent = `${ch.occlusion_ratio || 0}%`;
+                    div.querySelector(".ch-det").innerHTML = detHtml;
 
                     if (currentDetailChannel === ch.channel_code) {
                         updateDetailPanel(ch);
@@ -775,6 +783,23 @@
             }
         }
 
+        async function resetAllRecords() {
+            const ok = confirm("確定要清空所有「起跑時間、壓線辨識紀錄、成績」嗎？\n（通道設定、終點線、參賽名單、人臉資料庫都會保留）");
+            if (!ok) return;
+
+            await fetch(`${API_BASE}/api/system/reset_records`, {
+                method: "POST"
+            });
+            selectedPendingIds.clear();
+            selectedApprovedIds.clear();
+            await loadGroups();
+            await loadResults();
+            if (currentDetailChannel) {
+                await loadAllChannelLogs(currentDetailChannel);
+            }
+            alert("所有比賽紀錄已重置完成");
+        }
+
         function formatElapsed(seconds) {
             if (!seconds || seconds < 0) return "00:00:00";
             const hrs = Math.floor(seconds / 3600);
@@ -818,23 +843,6 @@
                 `;
                 tbody.appendChild(tr);
             });
-        }
-
-        async function resetAllRecords() {
-            const ok = confirm("確定要清空所有「起跑時間、壓線辨識紀錄、成績」嗎？\n（通道設定、終點線、參賽名單、人臉資料庫都會保留）");
-            if (!ok) return;
-
-            await fetch(`${API_BASE}/api/system/reset_records`, {
-                method: "POST"
-            });
-            selectedPendingIds.clear();
-            selectedApprovedIds.clear();
-            await loadGroups();
-            await loadResults();
-            if (currentDetailChannel) {
-                await loadAllChannelLogs(currentDetailChannel);
-            }
-            alert("所有比賽紀錄已重置完成");
         }
 
         // ==================== 5. 成績管理與批量操作 ====================
@@ -1041,7 +1049,7 @@
             } else if (activeTab === "成績") {
                 loadResults();
             }
-        }, 1500);
+        }, 500);
 
         loadChannels();
     </script>

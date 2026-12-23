@@ -1,4 +1,8 @@
 import os
+# 強制 OpenCV FFmpeg 使用 TCP 傳輸並關閉多餘緩衝，避免 UDP 掉包造成的頓挫與花屏
+os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp|fflags;nobuffer|flags;low_delay"
+
+import sys
 import csv
 import io
 import json
@@ -7,16 +11,14 @@ import base64
 import pickle
 import sqlite3
 import threading
+import atexit
+import signal
 from datetime import datetime
 import cv2
 import numpy as np
 from flask import Flask, request, jsonify, Response
 from flask_cors import CORS
 from insightface.app import FaceAnalysis
-import atexit
-import signal
-import sys
-
 
 app = Flask(__name__)
 CORS(app, resources={r"/api/*": {"origins": "*"}})
@@ -25,11 +27,11 @@ DB_PATH = "race_system.db"
 FACE_DB_PATH = "runners_db.pkl"
 THRESHOLD = 0.45
 COOLDOWN_SEC = 15.0
-LINE_OCCLUSION_RATIO = 0.28  # 終點線區域內有 28% 以上面積被「人體輪廓」遮擋即判定為踩線
+LINE_OCCLUSION_RATIO = 0.15  # 終點線區域內有 15% 以上面積被「人體輪廓」遮擋即判定為踩線
 
-# 載入 InsightFace 模型（全域共用，透過鎖確保執行緒安全）
+# 載入 InsightFace 模型（縮小 det_size 為 320x320，提升 CPU 運算速度）
 face_app = FaceAnalysis(name="buffalo_sc", providers=["CPUExecutionProvider"])
-face_app.prepare(ctx_id=0, det_size=(640, 640))
+face_app.prepare(ctx_id=0, det_size=(320, 320))
 face_lock = threading.Lock()
 
 # 載入人臉特徵庫
@@ -191,15 +193,12 @@ class CameraWorker(threading.Thread):
         if total_zone_pixels == 0:
             return False, pts, 0.0, []
 
-        # 產生前景遮罩（255 為人體前景，127 為陰影，0 為背景）
         fg_mask = self.bg_subtractor.apply(frame)
         _, person_mask = cv2.threshold(fg_mask, 200, 255, cv2.THRESH_BINARY)
 
-        # 形態學去雜訊與填補空洞
         person_mask = cv2.morphologyEx(person_mask, cv2.MORPH_OPEN, self.morph_kernel)
         person_mask = cv2.dilate(person_mask, self.morph_kernel, iterations=2)
 
-        # 找出輪廓並建立乾淨的人體遮罩
         contours, _ = cv2.findContours(person_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         clean_person_mask = np.zeros((h, w), dtype=np.uint8)
         person_boxes = []
@@ -220,22 +219,54 @@ class CameraWorker(threading.Thread):
 
     def run(self):
         src = int(self.source_url) if (self.source_type == "usb" and self.source_url.isdigit()) else self.source_url
-        cap = cv2.VideoCapture(src)
+        backend = cv2.CAP_FFMPEG if self.source_type == "rtsp" else cv2.CAP_ANY
+        cap = cv2.VideoCapture(src, backend)
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+
+        # 建立獨立的「只負責抓最新畫面」的暫存變數與背景執行緒
+        latest_frame = {"frame": None, "ret": False}
+        frame_lock = threading.Lock()
+
+        def grab_loop():
+            nonlocal cap
+            while not self.stop_event.is_set():
+                ret, f = cap.read()
+                if ret:
+                    with frame_lock:
+                        latest_frame["frame"] = f
+                        latest_frame["ret"] = True
+                else:
+                    with frame_lock:
+                        latest_frame["ret"] = False
+                    time.sleep(0.5)
+                    if not self.stop_event.is_set():
+                        cap.release()
+                        cap = cv2.VideoCapture(src, backend)
+                        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+
+        grab_thread = threading.Thread(target=grab_loop, daemon=True)
+        grab_thread.start()
+
         prev_time = time.time()
 
         while not self.stop_event.is_set():
-            ret, frame = cap.read()
+            with frame_lock:
+                if not latest_frame["ret"] or latest_frame["frame"] is None:
+                    ret = False
+                else:
+                    frame = latest_frame["frame"].copy()
+                    ret = True
+
             if not ret:
                 channel_runtime[self.channel_code] = {
                     "online": False,
                     "fps": 0.0,
+                    "frame_jpg": channel_runtime.get(self.channel_code, {}).get("frame_jpg"),
                     "frame_base64": channel_runtime.get(self.channel_code, {}).get("frame_base64", ""),
                     "occlusion_ratio": 0.0,
                     "current_detections": []
                 }
-                time.sleep(1.0)
-                cap.release()
-                cap = cv2.VideoCapture(src)
+                time.sleep(0.3)
                 continue
 
             now_ts = time.time()
@@ -304,14 +335,23 @@ class CameraWorker(threading.Thread):
                         "recognized": False
                     })
 
+            # 壓縮一次 JPEG 同時給 MJPEG 串流與 Base64 使用，不浪費 CPU
+            h, w = display_frame.shape[:2]
+            scale = 480.0 / float(w)
+            resized = cv2.resize(display_frame, (480, int(h * scale)))
+            _, buffer = cv2.imencode(".jpg", resized, [int(cv2.IMWRITE_JPEG_QUALITY), 65])
+            jpg_bytes = buffer.tobytes()
+
             channel_runtime[self.channel_code] = {
                 "online": True,
                 "fps": round(fps, 1),
-                "frame_base64": encode_frame_base64(display_frame, width=480, quality=65),
+                "frame_jpg": jpg_bytes,
+                "frame_base64": "data:image/jpeg;base64," + base64.b64encode(jpg_bytes).decode("utf-8"),
                 "occlusion_ratio": round(occ_ratio * 100, 1),
                 "current_detections": current_detections
             }
 
+        grab_thread.join(timeout=1.5)
         cap.release()
 
     def record_finish(self, student_id, ts, time_str, img_b64):
@@ -330,11 +370,17 @@ class CameraWorker(threading.Thread):
         except Exception as e:
             print(f"[{self.channel_code}] 寫入成績失敗: {e}")
 
-def sync_workers():
-    """根據資料庫設定啟動或停止本機攝影機執行緒"""
+def stop_all_workers():
     for code, w in list(workers.items()):
         w.stop_event.set()
+    for code, w in list(workers.items()):
+        if w.is_alive():
+            w.join(timeout=2.0)
     workers.clear()
+
+def sync_workers():
+    """根據資料庫設定啟動或停止本機攝影機執行緒"""
+    stop_all_workers()
     channel_runtime.clear()
 
     conn = get_db()
@@ -409,6 +455,24 @@ def recalibrate_channel_zone(channel_code):
 
 # ==================== 2. 通道監看與誤判更正 API ====================
 
+@app.route("/api/monitor/stream/<channel_code>")
+def stream_channel(channel_code):
+    def generate():
+        last_bytes = None
+        while True:
+            rt = channel_runtime.get(channel_code)
+            if rt and rt.get("online") and rt.get("frame_jpg"):
+                jpg = rt["frame_jpg"]
+                if jpg is not last_bytes:
+                    last_bytes = jpg
+                    yield (
+                        b"--frame\r\n"
+                        b"Content-Type: image/jpeg\r\n\r\n" + jpg + b"\r\n"
+                    )
+            time.sleep(0.03)  # 約每秒最多推送 30 幀
+
+    return Response(generate(), mimetype="multipart/x-mixed-replace; boundary=frame")
+
 @app.route("/api/monitor/status", methods=["GET"])
 def get_monitor_status():
     conn = get_db()
@@ -430,7 +494,6 @@ def get_monitor_status():
             ORDER BY d.id DESC LIMIT 1
         """, (code,)).fetchone()
 
-        # 補上即時偵測到的人員中文姓名與班級
         enriched_detections = []
         for det in rt.get("current_detections", []):
             sid = det["student_id"]
@@ -580,7 +643,7 @@ def export_runners_csv():
         headers={"Content-Disposition": "attachment;filename=runners.csv"}
     )
 
-# ==================== 4. 起跑設定 API ====================
+# ==================== 4. 起跑設定與系統重置 API ====================
 
 @app.route("/api/groups", methods=["GET"])
 def get_groups():
@@ -611,7 +674,6 @@ def set_group_start():
     now_str = datetime.now().strftime("%H:%M:%S.%f")[:-4]
 
     conn = get_db()
-    # 起跑時將 stop_time 設為 NULL，代表正在計時中
     conn.execute(
         "INSERT OR REPLACE INTO group_starts (group_name, start_time, start_str, stop_time) VALUES (?, ?, ?, NULL)",
         (group_name, now_ts, now_str)
@@ -672,16 +734,15 @@ def reset_all_records():
     conn.execute("DELETE FROM group_starts")
     conn.execute("DELETE FROM detection_logs")
     conn.execute("DELETE FROM race_results")
-    # 將 detection_logs 的自動編號歸零
     conn.execute("DELETE FROM sqlite_sequence WHERE name = 'detection_logs'")
     conn.commit()
     conn.close()
 
-    # 清除所有攝影機執行緒的壓線冷卻時間
     for w in workers.values():
         w.last_triggered.clear()
 
     return jsonify({"ok": True})
+
 # ==================== 5. 成績管理與審核 API ====================
 
 @app.route("/api/results", methods=["GET"])
@@ -772,15 +833,6 @@ def reload_face_db():
             runner_db = pickle.load(f)
     return jsonify({"ok": True, "count": len(runner_db)})
 
-
-def stop_all_workers():
-    for code, w in list(workers.items()):
-        w.stop_event.set()
-    for code, w in list(workers.items()):
-        if w.is_alive():
-            w.join(timeout=2.0)  # 等待攝影機執行緒安全離開 cap.read() 並釋放資源
-    workers.clear()
-
 def handle_exit_signal(signum, frame):
     stop_all_workers()
     sys.exit(0)
@@ -790,5 +842,4 @@ signal.signal(signal.SIGINT, handle_exit_signal)
 signal.signal(signal.SIGTERM, handle_exit_signal)
 
 if __name__ == "__main__":
-    # 建議關閉 debug/reloader，避免多開一個背景進程搶攝影機
     app.run(host="0.0.0.0", port=8000, threaded=True, use_reloader=False)
